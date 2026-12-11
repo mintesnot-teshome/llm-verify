@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.adapters.generic_adapter import GenericAdapter
+from llm_verify.adapters.generic_adapter import GenericAdapter
 
 
 def test_generic_adapter_requires_base_url():

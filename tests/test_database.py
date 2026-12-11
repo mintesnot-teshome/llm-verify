@@ -4,8 +4,8 @@ import pytest
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from src.database import Base, add_missing_columns
-from src.models.result import BenchmarkResult
+from llm_verify.database import Base, add_missing_columns
+from llm_verify.models.result import BenchmarkResult
 
 TABLE = BenchmarkResult.__tablename__
 

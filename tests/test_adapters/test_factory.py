@@ -2,11 +2,11 @@
 
 import pytest
 
-from src.adapters import factory
-from src.adapters.anthropic_adapter import AnthropicAdapter, _parse_anthropic_response
-from src.adapters.openai_adapter import OpenAIAdapter
-from src.config import Settings
-from src.schemas.result import ModelConfig
+from llm_verify.adapters import factory
+from llm_verify.adapters.anthropic_adapter import AnthropicAdapter, _parse_anthropic_response
+from llm_verify.adapters.openai_adapter import OpenAIAdapter
+from llm_verify.config import Settings
+from llm_verify.schemas.result import ModelConfig
 
 SUSPECT_URL = "https://api.suspect.example.com/v1"
 
