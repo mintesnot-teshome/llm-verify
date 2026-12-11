@@ -9,9 +9,9 @@ probe prompts to an endpoint and looks for signs that a different model is answe
 model says it is, what the API itself reports, how requests are billed, and how the answers
 compare with a trusted reference.
 
-Some API resellers sell access to a premium model such as Claude Opus or GPT-4o and answer with
-a cheaper one, sometimes behind a system prompt like _"You are Claude, made by Anthropic."_
-This tool is for finding the evidence of that.
+Some API resellers sell access to a premium model and answer with a cheaper one, sometimes
+behind a system prompt like _"You are Claude, made by Anthropic."_ This tool is for finding the
+evidence of that.
 
 > **What the results mean.** LLM Verify reports *signals*, not proof. A clean result means no
 > check fired, not that the endpoint is verified. A flagged result is a reason to look closer,
