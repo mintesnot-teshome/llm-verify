@@ -235,3 +235,41 @@ async def test_anthropic_temperature_is_sent_when_set() -> None:
 
     assert response.text == "ok"
     assert bodies[0]["temperature"] == 0.0
+
+
+async def test_timeout_is_named_even_when_it_carries_no_message() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("", request=request)
+
+    adapter = _generic()
+    _use_transport(adapter, httpx.MockTransport(handler))
+
+    response = await adapter.complete("Say ok")
+
+    assert response.error == "Request failed: ReadTimeout"
+
+
+async def test_connection_error_keeps_its_message() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    adapter = _generic()
+    _use_transport(adapter, httpx.MockTransport(handler))
+
+    response = await adapter.complete("Say ok")
+
+    assert response.error == "Request failed: ConnectError: connection refused"
+
+
+async def test_long_error_page_is_cut_short() -> None:
+    adapter = _generic()
+    _use_transport(
+        adapter,
+        httpx.MockTransport(lambda request: httpx.Response(502, text="x" * 50_000)),
+    )
+
+    response = await adapter.complete("Say ok")
+
+    assert response.error is not None
+    assert response.error.startswith("HTTP 502: xxx")
+    assert len(response.error) == len("HTTP 502: ") + 2000

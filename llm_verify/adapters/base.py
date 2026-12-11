@@ -73,6 +73,26 @@ def _error(start: float, message: str) -> CompletionResponse:
     return CompletionResponse(text="", latency_ms=_elapsed_ms(start), error=message)
 
 
+# An error page can be megabytes of HTML; only the start is worth keeping.
+_MAX_ERROR_BODY_CHARS = 2000
+
+
+def _describe_http_error(exc: httpx.HTTPStatusError) -> str:
+    body = exc.response.text[:_MAX_ERROR_BODY_CHARS]
+    return f"HTTP {exc.response.status_code}: {body}"
+
+
+def _describe_request_error(exc: httpx.RequestError) -> str:
+    """Describe a failed request, always naming the kind of failure.
+
+    Timeouts usually carry no message of their own, so without the exception
+    name the stored error would be an empty "Request failed:".
+    """
+    detail = str(exc).strip()
+    name = type(exc).__name__
+    return f"Request failed: {name}: {detail}" if detail else f"Request failed: {name}"
+
+
 class ModelAdapter(ABC):
     """Abstract base class for AI model adapters.
 
@@ -176,9 +196,9 @@ class ModelAdapter(ABC):
             response.raise_for_status()
             return self._parse_response(response.json(), latency_ms)
         except httpx.HTTPStatusError as exc:
-            return _error(start, f"HTTP {exc.response.status_code}: {exc.response.text}")
+            return _error(start, _describe_http_error(exc))
         except httpx.RequestError as exc:
-            return _error(start, f"Request failed: {exc}")
+            return _error(start, _describe_request_error(exc))
         except _MALFORMED as exc:
             return _error(start, f"Malformed response: {exc}")
 
@@ -217,9 +237,9 @@ class ModelAdapter(ABC):
                 return None
             return self._parse_stream(events, _elapsed_ms(start), first_token_ms)
         except httpx.HTTPStatusError as exc:
-            return _error(start, f"HTTP {exc.response.status_code}: {exc.response.text}")
+            return _error(start, _describe_http_error(exc))
         except httpx.RequestError as exc:
-            return _error(start, f"Request failed: {exc}")
+            return _error(start, _describe_request_error(exc))
         except _MALFORMED as exc:
             return _error(start, f"Malformed response: {exc}")
 

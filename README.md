@@ -161,6 +161,10 @@ extra text such as a hidden system prompt); or the differences vary from prompt 
 (a different tokenizer, meaning a different model, or usage figures the suspect computes
 itself). A fixed offset or varying differences rule out `MATCH`.
 
+`MATCH` also needs input-token counts on both sides: style, length and speed alone give
+`INCONCLUSIVE` at best. Even then, a match means the same tokenizer and similar behaviour.
+Models of one family (Opus, Sonnet, Haiku) share a tokenizer, so **a match does not prove the tier**.
+
 These weights and thresholds have not been calibrated against real runs. Treat a score
 near a threshold as a prompt to look at the individual dimensions.
 
@@ -287,13 +291,13 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep \
       "severity": "HIGH",
       "category": "similarity",
       "description": "Models 'Opus 4.6' and 'Sonnet 4.5' appear to be the SAME underlying model",
-      "evidence": "Similarity: 92.3%"
+      "evidence": "5 of 9 long answers were word-for-word identical"
     },
     {
-      "severity": "HIGH",
+      "severity": "MEDIUM",
       "category": "consistency",
-      "description": "Inconsistent knowledge cutoff dates across responses",
-      "evidence": "Claimed cutoffs: April 2024, March 2025"
+      "description": "Stated knowledge cutoffs are 11 months apart across answers",
+      "evidence": "Claimed cutoffs: 2024-04, 2025-03"
     }
   ],
   "model_reports": ["...per-model fingerprints, latencies, identity claims..."],
@@ -329,9 +333,9 @@ curl http://localhost:8000/api/v1/analysis/deep/jobs/<id> \
 
 | Category        | Severity | What It Detects                                                        |
 | --------------- | -------- | ---------------------------------------------------------------------- |
-| **identity**    | HIGH     | Model claims a different family, version, or tier (e.g. Sonnet for Opus) than requested |
-| **consistency** | HIGH     | Conflicting knowledge cutoff months (formats are normalized first)     |
-| **similarity**  | HIGH     | Supposedly different models (Opus/Sonnet/Haiku) are actually identical |
+| **identity**    | HIGH     | Model names a different family, version, or tier (e.g. Sonnet for Opus) than requested, or a different maker (e.g. "made by OpenAI" for a Claude model) |
+| **consistency** | MEDIUM   | Stated knowledge cutoffs more than 6 months apart (models hedge about their cutoff, so closer answers are normal) |
+| **similarity**  | HIGH     | Two model names gave 3 or more long answers that are word-for-word identical. Similar writing style alone is only a LOW note and never changes the verdict; use `"temperature": 0` to make this check effective |
 | **latency**     | MEDIUM   | Average response time >10s *and* under 10 output tokens/s              |
 | **proxy**       | MEDIUM   | An identity probe answer mentions a proxy, relay, or intermediary      |
 | **reported_model** | HIGH  | The API's own `model` response field names a different model than requested |

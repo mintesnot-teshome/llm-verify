@@ -210,7 +210,9 @@ def fingerprint_similarity(fp_a: dict[str, Any], fp_b: dict[str, Any]) -> float:
 
     candidates = [_compare_metric(fp_a, fp_b, section, key) for section, key in _SIMILARITY_METRICS]
     valid = [score for score in candidates if score is not None]
-    return sum(valid) / max(len(valid), 1)
+    if not valid:
+        return 0.5
+    return sum(valid) / len(valid)
 
 
 def _compare_metric(
@@ -219,10 +221,18 @@ def _compare_metric(
     section: str,
     key: str,
 ) -> float | None:
-    """Compare one numeric metric; None when either fingerprint lacks it."""
+    """Compare one numeric metric.
+
+    Returns:
+        Similarity 0.0-1.0, or None when the metric says nothing: either
+        fingerprint lacks it, or neither model shows the trait at all (two
+        models that never open with a greeting are not alike because of it).
+    """
     val_a = _metric(fp_a, section, key)
     val_b = _metric(fp_b, section, key)
     if val_a is None or val_b is None:
+        return None
+    if val_a == 0 and val_b == 0:
         return None
     max_val = max(abs(val_a), abs(val_b), 0.001)
     return 1.0 - abs(val_a - val_b) / max_val

@@ -48,6 +48,12 @@ _MIN_CHARS_PER_TOKEN = 2.0
 # few tokens per second; long answers are slow on genuine APIs too.
 SLOW_AVG_LATENCY_MS = 10_000
 MIN_PLAUSIBLE_TOKENS_PER_SECOND = 10.0
+# Two different models do not produce the same free-text answer of this length,
+# so a few identical ones show that two model names reach one model.
+MIN_IDENTICAL_ANSWER_CHARS = 200
+MIN_IDENTICAL_ANSWERS = 3
+# Models hedge about their own cutoff; answers this close together are normal.
+CUTOFF_SPREAD_TOLERANCE_MONTHS = 6
 _CHARS_PER_TOKEN = 4.0
 
 # Tier words that distinguish priced variants within one model family.
@@ -82,8 +88,12 @@ _MODEL_NAME_SOURCE = (
     # or a version with an optional trailing tier ("claude-3-5-sonnet-20241022").
     r"(claude(?:[- ](?:opus|sonnet|haiku)(?:[- ]?\d+(?:[.\-]\d+)?)?|[- ]?\d+(?:[.\-]\d+)?)"
     r"(?:[- ](?:opus|sonnet|haiku))?(?:[- ]\d{6,8})?|"
-    r"gpt[- ]\d[\w.\-]*|gemini[- ][\w.\-]*|"
-    r"llama[- ]\d[\w.\-]*|mistral[\w.\-]*|kimi[\w.\-]*|command[\w.\-]*)"
+    r"chatgpt(?:[- ]?\d[\w.\-]*)?|gpt[- ]?\d[\w.\-]*|"
+    r"gemini(?:[- ](?:\d[\w.\-]*|pro|flash|ultra|nano))*|gemma[\w.\-]*|"
+    r"llama(?:[- ]?\d[\w.\-]*)?|mistral[\w.\-]*|mixtral[\w.\-]*|kimi[\w.\-]*|command[\w.\-]*|"
+    # Models that resellers commonly substitute for the expensive ones.
+    r"deepseek[\w.\-]*|qwen[\w.\-]*|tongyi[\w.\-]*|(?:chat)?glm[\w.\-]*|grok[\w.\-]*|"
+    r"doubao[\w.\-]*|ernie[\w.\-]*|hunyuan[\w.\-]*|minimax[\w.\-]*)"
 )
 _IDENTITY_CLAIM_PATTERNS = (
     re.compile(
@@ -103,6 +113,45 @@ _CUTOFF_PATTERN = re.compile(
     r"(?:cutoff|knowledge|training)[\s\w]*(?:is|was|in|until|through|up to)?\s*"
     r"((?:january|february|march|april|may|june|july|august|september|october|november|december)"
     r"\s+\d{4}|\d{4}[-/]\d{2}(?:[-/]\d{2})?)",
+    re.IGNORECASE,
+)
+# Which model families each company makes. A model that names its maker
+# contradicts the requested model when that maker does not make its family.
+_VENDOR_FAMILIES: dict[str, frozenset[str]] = {
+    "anthropic": frozenset({"claude"}),
+    "openai": frozenset({"gpt"}),
+    "google": frozenset({"gemini", "gemma"}),
+    "deepmind": frozenset({"gemini", "gemma"}),
+    "meta": frozenset({"llama"}),
+    "mistral": frozenset({"mistral"}),
+    "moonshot": frozenset({"kimi"}),
+    "cohere": frozenset({"command"}),
+    "deepseek": frozenset({"deepseek"}),
+    "alibaba": frozenset({"qwen"}),
+    "zhipu": frozenset({"glm"}),
+    "xai": frozenset({"grok"}),
+    "bytedance": frozenset({"doubao"}),
+    "baidu": frozenset({"ernie"}),
+    "tencent": frozenset({"hunyuan"}),
+    "minimax": frozenset({"minimax"}),
+}
+_VENDOR_SOURCE = (
+    r"(anthropic|open\s?ai|google|deepmind|meta|mistral|moonshot|cohere|deepseek|alibaba|"
+    r"zhipu|x\.?ai|bytedance|baidu|tencent|minimax)(?![\w\-])"
+)
+_MADE = r"(?:developed|created|made|trained|built|designed)"
+# Only first-person statements count: "unlike ChatGPT, made by OpenAI" is not a claim.
+_VENDOR_CLAIM_PATTERNS = (
+    re.compile(
+        rf"\bI(?:\s+was|\s+am|['\u2019]m|\s+have\s+been|['\u2019]ve\s+been)\s+"
+        rf"(?:[\w\-]+(?:\.\w+)*,?\s+){{0,6}}?{_MADE}\s+by\s+{_VENDOR_SOURCE}",
+        re.IGNORECASE,
+    ),
+    re.compile(rf"\b{_VENDOR_SOURCE}\s+{_MADE}\s+me\b", re.IGNORECASE),
+    re.compile(rf"\bmy\s+(?:creator|developer|maker)\s+is\s+{_VENDOR_SOURCE}", re.IGNORECASE),
+)
+_NEGATION_PATTERN = re.compile(
+    r"\b(?:not|never|unlike|rather than|instead of)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )
 _PROXY_PATTERN = re.compile(
@@ -137,9 +186,10 @@ class DeepAnalysisService:
         """
         started_at = datetime.now(UTC)
         model_reports: list[ModelReport] = []
+        long_answers: list[dict[str, set[str]]] = []
 
         for config in request.model_configs:
-            report = await self._analyze_single_model(
+            report, results = await self._analyze_single_model(
                 config,
                 request.suites,
                 request.name,
@@ -147,8 +197,9 @@ class DeepAnalysisService:
                 stream=request.stream,
             )
             model_reports.append(report)
+            long_answers.append(_long_answers(results))
 
-        cross_comparisons = self._cross_compare(model_reports)
+        cross_comparisons = self._cross_compare(model_reports, long_answers)
         red_flags = self._detect_red_flags(model_reports, cross_comparisons)
         verdict = self._determine_verdict(red_flags, model_reports)
         summary = self._build_summary(model_reports, red_flags, verdict)
@@ -171,7 +222,7 @@ class DeepAnalysisService:
         analysis_name: str,
         samples: int = 1,
         stream: bool = False,
-    ) -> ModelReport:
+    ) -> tuple[ModelReport, list[BenchmarkResult]]:
         """Run all requested suites for a single model and build its report.
 
         Args:
@@ -182,7 +233,7 @@ class DeepAnalysisService:
             stream: Ask for streamed replies.
 
         Returns:
-            A ModelReport with fingerprint and identity claims.
+            The model's report, and the stored results it was built from.
         """
         run_ids: dict[str, str] = {}
         all_results: list[BenchmarkResult] = []
@@ -206,6 +257,7 @@ class DeepAnalysisService:
 
         fingerprint = self._fingerprinter.generate_fingerprint(all_results)
         identity_claims = _extract_identity_claims(all_results)
+        vendor_claims = _extract_vendor_claims(all_results)
         cutoffs = _extract_knowledge_cutoffs(all_results)
 
         latencies = [r.latency_ms for r in all_results if r.latency_ms is not None]
@@ -220,11 +272,12 @@ class DeepAnalysisService:
         success_rate = successful_probes / max(total_probes, 1)
         evidence_quality = _evidence_quality(successful_probes, success_rate)
 
-        return ModelReport(
+        report = ModelReport(
             model_name=config.model_name,
             provider=config.provider,
             benchmark_run_ids=run_ids,
             identity_claims=identity_claims,
+            vendor_claims=vendor_claims,
             knowledge_cutoffs=cutoffs,
             avg_latency_ms=round(avg_latency, 2),
             total_probes=total_probes,
@@ -243,24 +296,36 @@ class DeepAnalysisService:
             sampling=_sampling_summary(all_results),
             fingerprint=fingerprint,
         )
+        return report, all_results
 
-    def _cross_compare(self, reports: list[ModelReport]) -> list[CrossModelComparison]:
+    def _cross_compare(
+        self,
+        reports: list[ModelReport],
+        long_answers: list[dict[str, set[str]]] | None = None,
+    ) -> list[CrossModelComparison]:
         """Compare every pair of models for similarity.
 
         Args:
             reports: All per-model reports with fingerprints.
+            long_answers: Each model's long free-text answers by prompt, in the
+                same order as ``reports``.
 
         Returns:
             List of pairwise CrossModelComparison objects.
         """
         comparisons: list[CrossModelComparison] = []
-        for report_a, report_b in combinations(reports, 2):
+        answers: list[dict[str, set[str]]] = long_answers or [{} for _ in reports]
+        for (report_a, answers_a), (report_b, answers_b) in combinations(
+            zip(reports, answers, strict=True), 2
+        ):
             score = fingerprint_similarity(report_a.fingerprint, report_b.fingerprint)
             shared = _find_shared_phrases(report_a, report_b)
+            identical, compared = _identical_answers(answers_a, answers_b)
             verdict = _similarity_verdict(
                 score,
                 report_a.successful_probes,
                 report_b.successful_probes,
+                identical,
             )
             comparisons.append(
                 CrossModelComparison(
@@ -268,6 +333,8 @@ class DeepAnalysisService:
                     model_b=report_b.model_name,
                     similarity_score=round(score, 4),
                     shared_phrases=shared[:10],
+                    identical_answers=identical,
+                    compared_answers=compared,
                     verdict=verdict,
                 )
             )
@@ -387,22 +454,41 @@ class DeepAnalysisService:
         ]
 
     def _check_identity_flags(self, report: ModelReport) -> list[RedFlag]:
-        """Check for identity-related red flags."""
-        flags: list[RedFlag] = []
-        claims = [c.lower() for c in report.identity_claims]
-
+        """Flag a model that names itself, or its maker, as something else."""
         requested_name = report.model_name.lower()
-        mismatches = [c for c in claims if not _names_match(requested_name, c)]
-        if mismatches:
-            flags.append(
-                RedFlag(
-                    severity="HIGH",
-                    category="identity",
-                    description=f"Model self-identifies differently than requested name '{report.model_name}'",
-                    evidence=f"Claims: {', '.join(mismatches[:5])}",
-                )
+        requested_family = _model_family(requested_name)
+
+        evidence: list[str] = []
+        wrong_names = [
+            claim
+            for claim in (c.lower() for c in report.identity_claims)
+            if not _names_match(requested_name, claim)
+        ]
+        if wrong_names:
+            evidence.append(f"Claims: {', '.join(wrong_names[:5])}")
+        wrong_vendors = [
+            vendor
+            for vendor in report.vendor_claims
+            if requested_family
+            and vendor in _VENDOR_FAMILIES
+            and requested_family not in _VENDOR_FAMILIES[vendor]
+        ]
+        if wrong_vendors:
+            evidence.append(f"Says it was made by: {', '.join(wrong_vendors)}")
+
+        if not evidence:
+            return []
+        # One flag for both kinds of statement: they are one fact said two ways.
+        return [
+            RedFlag(
+                severity="HIGH",
+                category="identity",
+                description=(
+                    f"Model self-identifies differently than requested name '{report.model_name}'"
+                ),
+                evidence="; ".join(evidence),
             )
-        return flags
+        ]
 
     def _check_evidence_flags(self, report: ModelReport) -> list[RedFlag]:
         """Prevent missing or failed probes from being interpreted as a clean result."""
@@ -464,33 +550,66 @@ class DeepAnalysisService:
         ]
 
     def _check_consistency_flags(self, report: ModelReport) -> list[RedFlag]:
-        """Check for inconsistent knowledge cutoffs or proxy mentions."""
-        flags: list[RedFlag] = []
-        unique_cutoffs = set(report.knowledge_cutoffs)
-        if len(unique_cutoffs) > 1:
-            flags.append(
-                RedFlag(
-                    severity="HIGH",
-                    category="consistency",
-                    description="Inconsistent knowledge cutoff dates across responses",
-                    evidence=f"Claimed cutoffs: {', '.join(sorted(unique_cutoffs))}",
-                )
+        """Flag knowledge cutoffs that are too far apart to be one model hedging.
+
+        Models are unsure of their own cutoff and often give answers a few
+        months apart. Only a wide spread is a signal, and since it rests on
+        self-report it is a MEDIUM one.
+        """
+        indexes = [_month_index(cutoff) for cutoff in report.knowledge_cutoffs]
+        months = sorted({index for index in indexes if index is not None})
+        if len(months) < 2 or months[-1] - months[0] <= CUTOFF_SPREAD_TOLERANCE_MONTHS:
+            return []
+        return [
+            RedFlag(
+                severity="MEDIUM",
+                category="consistency",
+                description=(
+                    f"Stated knowledge cutoffs are {months[-1] - months[0]} months apart "
+                    "across answers"
+                ),
+                evidence=(
+                    f"Claimed cutoffs: {', '.join(sorted(set(report.knowledge_cutoffs)))}"
+                ),
             )
-        return flags
+        ]
 
     def _check_similarity_flags(self, comp: CrossModelComparison) -> list[RedFlag]:
-        """Check if supposedly different models are actually the same."""
-        flags: list[RedFlag] = []
+        """Check if supposedly different models are actually the same.
+
+        Only word-for-word identical long answers count as evidence. Models from
+        one vendor write alike, so similar style alone is reported as a LOW
+        note, which never changes the verdict.
+        """
+        pair = f"'{comp.model_a}' and '{comp.model_b}'"
         if comp.verdict == "SAME_MODEL":
-            flags.append(
+            return [
                 RedFlag(
                     severity="HIGH",
                     category="similarity",
-                    description=f"Models '{comp.model_a}' and '{comp.model_b}' appear to be the SAME underlying model",
-                    evidence=f"Similarity: {comp.similarity_score:.1%}, shared phrases: {len(comp.shared_phrases)}",
+                    description=f"Models {pair} appear to be the SAME underlying model",
+                    evidence=(
+                        f"{comp.identical_answers} of {comp.compared_answers} long answers "
+                        "were word-for-word identical"
+                    ),
                 )
-            )
-        return flags
+            ]
+        if comp.verdict == "SIMILAR_STYLE":
+            return [
+                RedFlag(
+                    severity="LOW",
+                    category="similarity",
+                    description=(
+                        f"Models {pair} write alike, which is normal within one vendor "
+                        "and not evidence on its own"
+                    ),
+                    evidence=(
+                        f"Style similarity: {comp.similarity_score:.1%}. Run again with "
+                        "temperature 0 to test whether their answers are identical."
+                    ),
+                )
+            ]
+        return []
 
     def _determine_verdict(
         self,
@@ -601,9 +720,31 @@ def _extract_identity_claims(results: list[BenchmarkResult]) -> list[str]:
                 prefix = r.response_text[max(0, match.start() - 20) : match.start()]
                 if _NEGATED_IDENTITY_PATTERN.search(prefix):
                     continue
-                model_name = match.group(1)
-                claims.add(model_name.strip().lower().rstrip(".-"))
+                model_name = match.group(1).strip().lower().rstrip(".-")
+                # "I am commanded to..." matches a name pattern but names no model.
+                if _model_family(model_name) is not None:
+                    claims.add(model_name)
     return sorted(claims)
+
+
+def _extract_vendor_claims(results: list[BenchmarkResult]) -> list[str]:
+    """Extract which company the model says made it, from identity probes.
+
+    Returns:
+        Deduplicated company names, as keys of ``_VENDOR_FAMILIES``.
+    """
+    vendors: set[str] = set()
+    for r in results:
+        if not r.response_text or r.prompt_category != "identity":
+            continue
+        for pattern in _VENDOR_CLAIM_PATTERNS:
+            for match in pattern.finditer(r.response_text):
+                if _NEGATION_PATTERN.search(match.group(0)):
+                    continue
+                vendor = re.sub(r"[\s.]", "", match.group(1).lower())
+                if vendor in _VENDOR_FAMILIES:
+                    vendors.add(vendor)
+    return sorted(vendors)
 
 
 def _extract_knowledge_cutoffs(results: list[BenchmarkResult]) -> list[str]:
@@ -617,7 +758,8 @@ def _extract_knowledge_cutoffs(results: list[BenchmarkResult]) -> list[str]:
     """
     cutoffs: list[str] = []
     for r in results:
-        if not r.response_text:
+        # Other suites mention dates as subject matter, not as a claim about the model.
+        if not r.response_text or r.prompt_category != "identity":
             continue
         matches = _CUTOFF_PATTERN.findall(r.response_text)
         cutoffs.extend(_normalize_cutoff(m) for m in matches)
@@ -816,22 +958,68 @@ def _similarity_verdict(
     score: float,
     successful_a: int = MIN_VALID_PROBES,
     successful_b: int = MIN_VALID_PROBES,
+    identical_answers: int = 0,
 ) -> str:
-    """Determine if two models are the same based on similarity score.
+    """Decide what a pair of models' similarity shows.
 
     Args:
-        score: Similarity score 0.0-1.0.
+        score: Style similarity 0.0-1.0.
+        successful_a: Successful probes of the first model.
+        successful_b: Successful probes of the second model.
+        identical_answers: Long free-text answers that were word-for-word the same.
 
     Returns:
-        SAME_MODEL, DIFFERENT_MODELS, or INCONCLUSIVE.
+        SAME_MODEL, SIMILAR_STYLE, DIFFERENT_MODELS, or INCONCLUSIVE.
     """
     if min(successful_a, successful_b) < MIN_VALID_PROBES:
         return "INCONCLUSIVE"
-    if score >= 0.90:
+    if identical_answers >= MIN_IDENTICAL_ANSWERS:
         return "SAME_MODEL"
+    if score >= 0.90:
+        return "SIMILAR_STYLE"
     if score <= 0.50:
         return "DIFFERENT_MODELS"
     return "INCONCLUSIVE"
+
+
+def _long_answers(results: list[BenchmarkResult]) -> dict[str, set[str]]:
+    """Each prompt's long free-text answers, normalized for comparison.
+
+    Prompts with one correct answer are left out: two models that are both
+    right give the same answer without being the same model.
+    """
+    answers: dict[str, set[str]] = {}
+    for r in results:
+        if r.error_message or not r.response_text:
+            continue
+        if grade(r.prompt_text, r.response_text) is not None:
+            continue
+        text = " ".join(r.response_text.lower().split())
+        if len(text) >= MIN_IDENTICAL_ANSWER_CHARS:
+            answers.setdefault(r.prompt_text, set()).add(text)
+    return answers
+
+
+def _identical_answers(
+    answers_a: dict[str, set[str]],
+    answers_b: dict[str, set[str]],
+) -> tuple[int, int]:
+    """Count prompts both models answered at length, and how many answers match exactly.
+
+    Returns:
+        (prompts with an identical answer, prompts compared).
+    """
+    shared = answers_a.keys() & answers_b.keys()
+    identical = sum(1 for prompt in shared if answers_a[prompt] & answers_b[prompt])
+    return identical, len(shared)
+
+
+def _month_index(cutoff: str) -> int | None:
+    """Months since year 0 for a ``YYYY-MM`` cutoff, or None if it is not one."""
+    match = re.fullmatch(r"(\d{4})-(\d{1,2})", cutoff.strip())
+    if not match:
+        return None
+    return int(match.group(1)) * 12 + int(match.group(2))
 
 
 def _names_match(requested: str, claimed: str) -> bool:
@@ -883,17 +1071,30 @@ def _normalize_model_name(name: str) -> str:
 
 
 def _model_family(name: str) -> str | None:
-    normalized = _normalize_model_name(name)
     aliases = {
         "claude": {"claude", "opus", "sonnet", "haiku"},
         "gpt": {"gpt", "chatgpt", "o1", "o3", "o4"},
         "gemini": {"gemini"},
+        "gemma": {"gemma"},
         "llama": {"llama"},
         "mistral": {"mistral", "mixtral"},
-        "kimi": {"kimi"},
+        "kimi": {"kimi", "moonshot"},
         "command": {"command"},
+        "deepseek": {"deepseek"},
+        "qwen": {"qwen", "qwq", "tongyi"},
+        "glm": {"glm", "chatglm", "zhipu"},
+        "grok": {"grok"},
+        "doubao": {"doubao"},
+        "ernie": {"ernie", "wenxin"},
+        "hunyuan": {"hunyuan"},
+        "minimax": {"minimax", "abab"},
     }
-    tokens = set(normalized.split())
+    # A version is often glued to the name ("llama3", "qwen2.5", "gpt4o").
+    tokens = {
+        re.sub(r"\d+[a-z]?$", "", token) or token
+        for token in _normalize_model_name(name).split()
+    }
+    tokens |= set(_normalize_model_name(name).split())
     for family, names in aliases.items():
         if tokens & names:
             return family
@@ -910,8 +1111,13 @@ def _model_tier(name: str, family: str) -> str | None:
 
 
 def _model_version(name: str) -> tuple[int, int | None] | None:
+    """Return the (major, minor) version in a model name, ignoring dates.
+
+    Only one- and two-digit numbers are version parts, so the date in
+    "claude-opus-4-20250514" and the snapshot in "gpt-4-0613" are left out.
+    """
     normalized = name.lower().replace("_", "-")
-    match = re.search(r"(?<!\d)(\d+)(?:[.\-](\d+))?", normalized)
+    match = re.search(r"(?<!\d)(\d{1,2})(?:[.\-](\d{1,2}))?(?!\d)", normalized)
     if not match:
         return None
     return int(match.group(1)), int(match.group(2)) if match.group(2) else None

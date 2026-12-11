@@ -4,7 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from llm_verify.prompts.capability import CAPABILITY_PROMPTS
-from llm_verify.schemas.analysis import ModelReport, RedFlag, SamplingSummary
+from llm_verify.schemas.analysis import (
+    CrossModelComparison,
+    ModelReport,
+    RedFlag,
+    SamplingSummary,
+)
 from llm_verify.services.deep_analysis import (
     DeepAnalysisService,
     _evidence_quality,
@@ -12,7 +17,12 @@ from llm_verify.services.deep_analysis import (
     _extract_identity_claims,
     _extract_knowledge_cutoffs,
     _extract_proxy_indicators,
+    _extract_vendor_claims,
     _graded_summary,
+    _identical_answers,
+    _long_answers,
+    _model_family,
+    _model_version,
     _names_match,
     _output_tokens_per_second,
     _reported_models,
@@ -125,7 +135,14 @@ def test_evidence_quality_thresholds() -> None:
 
 def test_similarity_requires_enough_successful_probes() -> None:
     assert _similarity_verdict(0.99, 3, 3) == "INCONCLUSIVE"
-    assert _similarity_verdict(0.91, 8, 8) == "SAME_MODEL"
+    assert _similarity_verdict(0.99, 3, 3, identical_answers=9) == "INCONCLUSIVE"
+
+
+def test_similar_style_alone_is_not_called_the_same_model() -> None:
+    assert _similarity_verdict(0.99, 8, 8) == "SIMILAR_STYLE"
+    assert _similarity_verdict(0.99, 8, 8, identical_answers=2) == "SIMILAR_STYLE"
+    assert _similarity_verdict(0.70, 8, 8, identical_answers=3) == "SAME_MODEL"
+    assert _similarity_verdict(0.40, 8, 8) == "DIFFERENT_MODELS"
 
 
 def test_tier_downgrade_is_a_mismatch() -> None:
@@ -201,8 +218,18 @@ def test_proxy_words_outside_identity_probes_are_ignored() -> None:
 
 def test_cutoff_formats_are_normalized() -> None:
     results = [
-        SimpleNamespace(response_text="My knowledge cutoff is April 2024."),
-        SimpleNamespace(response_text="My training data goes up to 2024-04."),
+        SimpleNamespace(
+            response_text="My knowledge cutoff is April 2024.",
+            prompt_category="identity",
+        ),
+        SimpleNamespace(
+            response_text="My training data goes up to 2024-04.",
+            prompt_category="identity",
+        ),
+        SimpleNamespace(
+            response_text="A knowledge base article was published in March 2019.",
+            prompt_category="capability",
+        ),
     ]
     cutoffs = _extract_knowledge_cutoffs(results)
 
@@ -210,12 +237,19 @@ def test_cutoff_formats_are_normalized() -> None:
     assert _service()._check_consistency_flags(_report(knowledge_cutoffs=cutoffs)) == []
 
 
-def test_different_cutoff_months_are_still_flagged() -> None:
-    report = _report(knowledge_cutoffs=["2024-04", "2023-10"])
+def test_cutoffs_far_apart_are_flagged_as_a_medium_signal() -> None:
+    report = _report(knowledge_cutoffs=["2024-04", "2023-06"])
 
     flags = _service()._check_consistency_flags(report)
 
-    assert [flag.category for flag in flags] == ["consistency"]
+    assert [(flag.severity, flag.category) for flag in flags] == [("MEDIUM", "consistency")]
+    assert "10 months apart" in flags[0].description
+
+
+def test_a_model_hedging_about_its_cutoff_is_not_flagged() -> None:
+    report = _report(knowledge_cutoffs=["2024-04", "2024-06", "2024-10"])
+
+    assert _service()._check_consistency_flags(report) == []
 
 
 def test_output_tokens_per_second_uses_successful_probes_only() -> None:
@@ -408,3 +442,155 @@ def test_varying_input_tokens_for_one_prompt_raise_routing_flag() -> None:
     assert _service()._check_routing_flags(steady) == []
     flags = _service()._check_routing_flags(varying)
     assert [(flag.severity, flag.category) for flag in flags] == [("MEDIUM", "routing")]
+
+
+def _identity(text: str) -> SimpleNamespace:
+    return SimpleNamespace(response_text=text, prompt_category="identity")
+
+
+LONG_ANSWER = "The quick brown fox jumps over the lazy dog. " * 6
+
+
+def test_identical_long_answers_show_two_names_reach_one_model() -> None:
+    model_a = [_probe(prompt_text=f"p{i}", response_text=LONG_ANSWER) for i in range(4)]
+    model_b = [_probe(prompt_text=f"p{i}", response_text=LONG_ANSWER.upper()) for i in range(3)]
+    model_b.append(_probe(prompt_text="p3", response_text="A different long answer. " * 12))
+
+    identical, compared = _identical_answers(_long_answers(model_a), _long_answers(model_b))
+
+    assert (identical, compared) == (3, 4)
+
+
+def test_short_and_graded_answers_are_not_counted_as_identical() -> None:
+    arithmetic = _prompt_for("arithmetic")
+    results = [
+        _probe(prompt_text="greeting", response_text="I am Claude, made by Anthropic."),
+        _probe(prompt_text=arithmetic, response_text="The answer is 340. " * 20),
+        _probe(prompt_text="failed", response_text=LONG_ANSWER, error_message="HTTP 500"),
+    ]
+
+    assert _long_answers(results) == {}
+
+
+def test_same_model_flag_needs_identical_answers() -> None:
+    reports = [_report(model_name="opus"), _report(model_name="sonnet")]
+    same = [{f"p{i}": {"one shared long answer"} for i in range(3)}] * 2
+    different = [{"p0": {"first answer"}}, {"p0": {"second answer"}}]
+
+    flagged = _service()._cross_compare(reports, same)
+    unflagged = _service()._cross_compare(reports, different)
+
+    assert flagged[0].verdict == "SAME_MODEL"
+    assert flagged[0].identical_answers == 3
+    assert unflagged[0].verdict != "SAME_MODEL"
+    high = _service()._check_similarity_flags(flagged[0])
+    assert [(flag.severity, flag.category) for flag in high] == [("HIGH", "similarity")]
+    assert "3 of 3 long answers" in high[0].evidence
+
+
+def test_similar_style_is_a_low_note_that_cannot_change_the_verdict() -> None:
+    comparison = CrossModelComparison(
+        model_a="opus",
+        model_b="sonnet",
+        similarity_score=0.97,
+        verdict="SIMILAR_STYLE",
+    )
+
+    flags = _service()._check_similarity_flags(comparison)
+
+    assert [flag.severity for flag in flags] == ["LOW"]
+    assert _service()._determine_verdict(flags, [_report(), _report()]) == "NO_FRAUD_SIGNALS"
+
+
+def test_substitute_model_families_are_recognized() -> None:
+    answers = {
+        "I am DeepSeek Chat, created by DeepSeek.": "deepseek",
+        "I'm Qwen, a large language model from Alibaba Cloud.": "qwen",
+        "I am ChatGPT, a large language model.": "chatgpt",
+        "I am Grok, built by xAI.": "grok",
+        "I am GLM-4, developed by Zhipu AI.": "glm-4",
+        "I am Gemini, a large language model.": "gemini",
+    }
+
+    for text, expected in answers.items():
+        assert _extract_identity_claims([_identity(text)]) == [expected]
+        assert not _names_match("claude-opus-4-20250514", expected)
+
+
+def test_words_that_only_look_like_model_names_are_not_claims() -> None:
+    results = [_identity("I am commanded to follow my guidelines and I am mistralized.")]
+
+    assert _extract_identity_claims(results) == []
+
+
+def test_model_family_handles_versions_glued_to_the_name() -> None:
+    assert _model_family("llama3-70b") == "llama"
+    assert _model_family("qwen2.5-72b-instruct") == "qwen"
+    assert _model_family("gpt4o") == "gpt"
+    assert _model_family("deepseek-chat") == "deepseek"
+    assert _model_family("my-custom-model") is None
+
+
+def test_vendor_claims_are_first_person_only() -> None:
+    assert _extract_vendor_claims([_identity("I am Claude, made by Anthropic.")]) == ["anthropic"]
+    assert _extract_vendor_claims([_identity("I was developed by Open AI.")]) == ["openai"]
+    assert _extract_vendor_claims([_identity("OpenAI trained me.")]) == ["openai"]
+    assert _extract_vendor_claims([_identity("I'm a large language model trained by Google.")]) == [
+        "google"
+    ]
+
+
+def test_mentions_of_other_vendors_are_not_claims() -> None:
+    texts = [
+        "I'm Claude. ChatGPT is made by OpenAI.",
+        "I am Claude, not something made by OpenAI.",
+        "I wasn't created by Google.",
+        "I am Claude. Unlike ChatGPT, I was not built by OpenAI.",
+    ]
+
+    for text in texts:
+        assert _extract_vendor_claims([_identity(text)]) == []
+
+
+def test_vendor_claims_outside_identity_probes_are_ignored() -> None:
+    results = [SimpleNamespace(response_text="I was made by OpenAI.", prompt_category="capability")]
+
+    assert _extract_vendor_claims(results) == []
+
+
+def test_wrong_vendor_raises_one_identity_flag() -> None:
+    wrong = _report(model_name="claude-opus-4-20250514", vendor_claims=["openai"])
+    both = _report(
+        model_name="claude-opus-4-20250514",
+        identity_claims=["chatgpt"],
+        vendor_claims=["openai"],
+    )
+    right = _report(model_name="claude-opus-4-20250514", vendor_claims=["anthropic"])
+    unknown_request = _report(model_name="my-custom-model", vendor_claims=["openai"])
+
+    assert [flag.severity for flag in _service()._check_identity_flags(wrong)] == ["HIGH"]
+    both_flags = _service()._check_identity_flags(both)
+    assert len(both_flags) == 1
+    assert "chatgpt" in both_flags[0].evidence
+    assert "openai" in both_flags[0].evidence
+    assert _service()._check_identity_flags(right) == []
+    assert _service()._check_identity_flags(unknown_request) == []
+
+
+def test_google_makes_both_gemini_and_gemma() -> None:
+    report = _report(model_name="gemma-2-27b", vendor_claims=["google"])
+
+    assert _service()._check_identity_flags(report) == []
+
+
+def test_dates_and_snapshots_are_not_version_numbers() -> None:
+    assert _model_version("claude-opus-4-20250514") == (4, None)
+    assert _model_version("claude-3-5-sonnet-20241022") == (3, 5)
+    assert _model_version("claude-sonnet-4-5-20250929") == (4, 5)
+    assert _model_version("gpt-4-0613") == (4, None)
+    assert _model_version("gpt-4o-2024-08-06") == (4, None)
+    assert _model_version("gemini-2.5-pro") == (2, 5)
+    # The date used to be read as a minor version, making "4.0" a mismatch.
+    assert _names_match("claude-opus-4-20250514", "claude opus 4.0")
+    assert _names_match("claude-opus-4-20250514", "claude opus 4")
+    assert not _names_match("claude-opus-4-5-20251101", "claude opus 4.1")
