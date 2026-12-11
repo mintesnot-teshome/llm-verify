@@ -229,7 +229,7 @@ The suspect API can use either protocol — set `protocol` in your model config:
 
 | Protocol                          | When to Use                                 | Example Providers              |
 | --------------------------------- | ------------------------------------------- | ------------------------------ |
-| `anthropic` (default for suspect) | Suspect uses Anthropic Messages API format  | opuscode.pro, Claude resellers |
+| `anthropic` (default for suspect) | Suspect uses Anthropic Messages API format  | Claude resellers               |
 | `openai`                          | Suspect uses OpenAI Chat Completions format | Most third-party proxies       |
 
 ```json
@@ -270,7 +270,7 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep \
   -H "Authorization: Bearer $API_ACCESS_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "Investigate opuscode.pro",
+    "name": "Investigate a reseller",
     "model_configs": [
       {"model_name": "Opus 4.6", "provider": "suspect"},
       {"model_name": "Sonnet 4.5", "provider": "suspect"},
@@ -284,7 +284,7 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep \
 
 ```json
 {
-  "name": "Investigate opuscode.pro",
+  "name": "Investigate a reseller",
   "verdict": "FRAUD_DETECTED",
   "red_flags": [
     {
@@ -442,10 +442,17 @@ llm_verify/
 ├── repositories/  # Database access layer
 ├── schemas/       # Pydantic request/response models
 ├── services/      # Business logic (runner, comparator, fingerprinting)
+├── check.py       # The one-command check
+├── cli.py         # `llm-verify` command line
 ├── config.py      # Centralized settings
 ├── database.py    # Async SQLAlchemy setup
 └── main.py        # FastAPI app entry point
 ```
+
+The database is a single SQLite file. Its tables are created at startup, and columns added by a
+newer version are added to an existing file automatically, so there are no migrations to run.
+
+Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

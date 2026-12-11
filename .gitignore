@@ -56,9 +56,6 @@ ehthumbs.db
 *.log
 logs/
 
-# ─── Alembic ───
-alembic/versions/__pycache__/
-
 # ─── Misc ───
 *.bak
 *.tmp

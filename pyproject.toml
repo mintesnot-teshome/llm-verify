@@ -1,6 +1,6 @@
 [project]
 name = "llm-verify"
-version = "0.1.0"
+version = "0.2.0"
 description = "Detect fake AI APIs — LLM fingerprinting toolkit to verify model identity and catch AI model fraud"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -14,7 +14,6 @@ dependencies = [
     "httpx>=0.28.0",
     "sqlalchemy[asyncio]>=2.0.36",
     "aiosqlite>=0.20.0",
-    "alembic>=1.14.0",
     "structlog>=24.4.0",
     "python-dotenv>=1.0.0",
 ]
