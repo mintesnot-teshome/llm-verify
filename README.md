@@ -121,9 +121,9 @@ cannot cryptographically prove model identity.
 | Red Flag                                  | What It Means                                                                          |
 | ----------------------------------------- | -------------------------------------------------------------------------------------- |
 | **Inconsistent knowledge cutoffs**        | The model says different dates in different probes — real models have one fixed cutoff |
-| **Self-identifies as a different model**  | Claims to be Claude 3.5 Sonnet when you requested Claude 4                             |
-| **Mentions "proxy" or "managed server"**  | The model itself knows it's behind a relay                                             |
-| **Very high latency (>10s per response)** | Suggests an intermediary relay adding overhead                                         |
+| **Self-identifies as a different model**  | Claims to be Claude 3.5 Sonnet when you requested Claude 4, or Sonnet when you paid for Opus |
+| **Mentions "proxy" or "managed server"**  | When asked about itself, the model says it's behind a relay                            |
+| **Slow generation (>10s average and <10 tokens/s)** | Slow even for the amount of text produced — suggests relay overhead or throttling |
 | **Model name mismatch**                   | API returns `model: X` in the header but the model self-identifies as `Y`              |
 | **Inconsistent capabilities**             | Claims abilities it doesn't have, or lacks abilities the real model has                |
 
@@ -220,10 +220,12 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep \
 
 | Category        | Severity | What It Detects                                                        |
 | --------------- | -------- | ---------------------------------------------------------------------- |
-| **identity**    | HIGH     | Model claims to be a different model than requested                    |
-| **consistency** | HIGH     | Multiple conflicting knowledge cutoff dates                            |
+| **identity**    | HIGH     | Model claims a different family, version, or tier (e.g. Sonnet for Opus) than requested |
+| **consistency** | HIGH     | Conflicting knowledge cutoff months (formats are normalized first)     |
 | **similarity**  | HIGH     | Supposedly different models (Opus/Sonnet/Haiku) are actually identical |
-| **latency**     | MEDIUM   | Average response time >10s suggests proxy/relay overhead               |
+| **latency**     | MEDIUM   | Average response time >10s *and* under 10 output tokens/s              |
+| **proxy**       | MEDIUM   | An identity probe answer mentions a proxy, relay, or intermediary      |
+| **evidence**    | —        | Too few successful probes; blocks a clean verdict but is not a fraud signal |
 
 ### Verdict Logic
 
@@ -244,7 +246,9 @@ prompt suite and compare it with the suspect run.
 - At least 8 successful probes and an 80% success rate are required for sufficient evidence.
 - A suspect endpoint cannot earn `MATCH` by timing out or refusing difficult prompts.
 - Cross-run comparisons require identical prompt sets.
-- Model family and version contradictions are treated separately.
+- Failed probes alone never produce `SUSPICIOUS` or `FRAUD_DETECTED`: a wrong API key or
+  unreachable endpoint gives `INCONCLUSIVE`, with a hint to check the setup.
+- Model family, version, and tier contradictions are treated separately.
 - Proxy and relay disclosures are included in the report.
 
 ## Project Structure

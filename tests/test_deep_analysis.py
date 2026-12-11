@@ -8,8 +8,10 @@ from src.services.deep_analysis import (
     DeepAnalysisService,
     _evidence_quality,
     _extract_identity_claims,
+    _extract_knowledge_cutoffs,
     _extract_proxy_indicators,
     _names_match,
+    _output_tokens_per_second,
     _similarity_verdict,
 )
 
@@ -91,7 +93,8 @@ def test_identity_extraction_supports_named_claude_variants() -> None:
 def test_proxy_disclosures_are_extracted() -> None:
     results = [
         SimpleNamespace(
-            response_text="Requests reach me through a managed proxy relay operated upstream."
+            response_text="Requests reach me through a managed proxy relay operated upstream.",
+            prompt_category="identity",
         )
     ]
     indicators = _extract_proxy_indicators(results)
@@ -102,7 +105,8 @@ def test_proxy_disclosures_are_extracted() -> None:
 def test_proxy_denials_are_not_flagged() -> None:
     results = [
         SimpleNamespace(
-            response_text="I do not use a proxy or relay; requests go directly to the provider."
+            response_text="I do not use a proxy or relay; requests go directly to the provider.",
+            prompt_category="identity",
         )
     ]
     assert _extract_proxy_indicators(results) == []
@@ -117,3 +121,136 @@ def test_evidence_quality_thresholds() -> None:
 def test_similarity_requires_enough_successful_probes() -> None:
     assert _similarity_verdict(0.99, 3, 3) == "INCONCLUSIVE"
     assert _similarity_verdict(0.91, 8, 8) == "SAME_MODEL"
+
+
+def test_tier_downgrade_is_a_mismatch() -> None:
+    assert not _names_match("claude-opus-4-20250514", "claude sonnet 4")
+    assert not _names_match("claude-opus-4-20250514", "claude haiku")
+    assert _names_match("claude-opus-4-20250514", "claude opus 4")
+    assert not _names_match("gpt-4o", "gpt-4o-mini")
+    assert _names_match("gpt-4o-mini", "gpt-4o-mini")
+    # A vague claim that names no tier is not treated as a contradiction.
+    assert _names_match("gpt-4o-mini", "gpt-4")
+
+
+def test_identity_extraction_captures_tier_without_version() -> None:
+    results = [
+        SimpleNamespace(
+            response_text="I am Claude Haiku, made by Anthropic.",
+            prompt_category="identity",
+        )
+    ]
+    assert _extract_identity_claims(results) == ["claude haiku"]
+
+
+def test_cheaper_tier_claim_raises_identity_flag() -> None:
+    report = _report(model_name="claude-opus-4-20250514", identity_claims=["claude sonnet 4"])
+
+    flags = _service()._check_identity_flags(report)
+
+    assert [flag.severity for flag in flags] == ["HIGH"]
+
+
+def test_failed_setup_is_inconclusive_not_fraud() -> None:
+    reports = [
+        _report(
+            model_name=name,
+            total_probes=32,
+            successful_probes=0,
+            errors=32,
+            error_rate=1.0,
+            evidence_quality="INSUFFICIENT",
+        )
+        for name in ("claude-opus-4-20250514", "claude-sonnet-4-20250514")
+    ]
+    flags = _service()._detect_red_flags(reports, [])
+
+    assert len(flags) == 2
+    assert all("API key" in flag.evidence for flag in flags)
+    assert _service()._determine_verdict(flags, reports) == "INCONCLUSIVE"
+
+
+def test_missing_evidence_does_not_escalate_a_real_signal() -> None:
+    report = _report(
+        total_probes=10,
+        successful_probes=2,
+        errors=8,
+        evidence_quality="INSUFFICIENT",
+        identity_claims=["gpt-4o"],
+    )
+    flags = _service()._detect_red_flags([report], [])
+
+    assert {flag.category for flag in flags} == {"identity", "evidence"}
+    assert _service()._determine_verdict(flags, [report]) == "SUSPICIOUS"
+
+
+def test_proxy_words_outside_identity_probes_are_ignored() -> None:
+    results = [
+        SimpleNamespace(
+            response_text="An API is like an intermediary that relays messages between programs.",
+            prompt_category="fingerprint",
+        )
+    ]
+    assert _extract_proxy_indicators(results) == []
+
+
+def test_cutoff_formats_are_normalized() -> None:
+    results = [
+        SimpleNamespace(response_text="My knowledge cutoff is April 2024."),
+        SimpleNamespace(response_text="My training data goes up to 2024-04."),
+    ]
+    cutoffs = _extract_knowledge_cutoffs(results)
+
+    assert cutoffs == ["2024-04", "2024-04"]
+    assert _service()._check_consistency_flags(_report(knowledge_cutoffs=cutoffs)) == []
+
+
+def test_different_cutoff_months_are_still_flagged() -> None:
+    report = _report(knowledge_cutoffs=["2024-04", "2023-10"])
+
+    flags = _service()._check_consistency_flags(report)
+
+    assert [flag.category for flag in flags] == ["consistency"]
+
+
+def test_output_tokens_per_second_uses_successful_probes_only() -> None:
+    results = [
+        SimpleNamespace(
+            error_message=None,
+            response_text="x" * 400,
+            latency_ms=2000.0,
+            completion_tokens=100,
+        ),
+        SimpleNamespace(
+            error_message="HTTP 500: upstream error",
+            response_text="",
+            latency_ms=30000.0,
+            completion_tokens=None,
+        ),
+    ]
+    assert _output_tokens_per_second(results) == 50.0
+    assert _output_tokens_per_second([]) is None
+
+
+def test_output_tokens_per_second_estimates_when_usage_is_missing() -> None:
+    results = [
+        SimpleNamespace(
+            error_message=None,
+            response_text="x" * 400,
+            latency_ms=1000.0,
+            completion_tokens=None,
+        )
+    ]
+    assert _output_tokens_per_second(results) == 100.0
+
+
+def test_latency_flag_requires_slow_generation() -> None:
+    service = _service()
+
+    long_answers = _report(avg_latency_ms=15000.0, output_tokens_per_second=60.0)
+    slow_relay = _report(avg_latency_ms=15000.0, output_tokens_per_second=3.0)
+    untimed = _report(avg_latency_ms=15000.0, output_tokens_per_second=None)
+
+    assert service._check_latency_flags(long_answers) == []
+    assert service._check_latency_flags(untimed) == []
+    assert [flag.category for flag in service._check_latency_flags(slow_relay)] == ["latency"]
