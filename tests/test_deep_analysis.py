@@ -3,15 +3,19 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from src.prompts.capability import CAPABILITY_PROMPTS
 from src.schemas.analysis import ModelReport, RedFlag
 from src.services.deep_analysis import (
     DeepAnalysisService,
     _evidence_quality,
+    _extra_input_tokens,
     _extract_identity_claims,
     _extract_knowledge_cutoffs,
     _extract_proxy_indicators,
+    _graded_summary,
     _names_match,
     _output_tokens_per_second,
+    _reported_models,
     _similarity_verdict,
 )
 
@@ -254,3 +258,112 @@ def test_latency_flag_requires_slow_generation() -> None:
     assert service._check_latency_flags(long_answers) == []
     assert service._check_latency_flags(untimed) == []
     assert [flag.category for flag in service._check_latency_flags(slow_relay)] == ["latency"]
+
+
+def _probe(**overrides: object) -> SimpleNamespace:
+    values: dict[str, object] = {
+        "prompt_text": "x" * 40,
+        "prompt_category": "capability",
+        "response_text": "ok",
+        "error_message": None,
+        "prompt_tokens": None,
+        "response_model": None,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _prompt_for(check: str) -> str:
+    return next(p["text"] for p in CAPABILITY_PROMPTS if p.get("check") == check)
+
+
+def test_extra_input_tokens_is_the_smallest_overhead() -> None:
+    injected = [_probe(prompt_tokens=tokens) for tokens in (1520, 1530, 1600)]
+    genuine = [_probe(prompt_tokens=tokens) for tokens in (18, 19, 22)]
+
+    # A 40-character prompt is allowed up to 20 tokens before anything counts as extra.
+    assert _extra_input_tokens(injected) == 1500
+    assert _extra_input_tokens(genuine) == 0
+    assert _extra_input_tokens(injected[:2]) is None
+
+
+def test_hidden_prompt_flag_needs_a_large_overhead() -> None:
+    service = _service()
+
+    flags = service._check_hidden_prompt_flags(_report(extra_input_tokens=1500))
+
+    assert [(flag.severity, flag.category) for flag in flags] == [("MEDIUM", "hidden_prompt")]
+    assert service._check_hidden_prompt_flags(_report(extra_input_tokens=12)) == []
+    assert service._check_hidden_prompt_flags(_report(extra_input_tokens=None)) == []
+
+
+def test_reported_models_are_deduplicated() -> None:
+    results = [
+        _probe(response_model="claude-opus-4-20250514"),
+        _probe(response_model="claude-opus-4-20250514"),
+        _probe(response_model=None),
+    ]
+    assert _reported_models(results) == ["claude-opus-4-20250514"]
+
+
+def test_api_reporting_another_model_is_flagged() -> None:
+    service = _service()
+    requested = "claude-opus-4-20250514"
+
+    flags = service._check_reported_model_flags(
+        _report(model_name=requested, response_models=["claude-3-5-haiku-20241022"])
+    )
+
+    assert [(flag.severity, flag.category) for flag in flags] == [("HIGH", "reported_model")]
+    assert (
+        service._check_reported_model_flags(
+            _report(model_name=requested, response_models=[requested])
+        )
+        == []
+    )
+
+
+def test_unrecognized_model_names_are_not_compared() -> None:
+    service = _service()
+
+    deployment_alias = _report(
+        model_name="claude-opus-4-20250514", response_models=["prod-deployment-a"]
+    )
+    reseller_alias = _report(model_name="house-model", response_models=["gpt-4o"])
+
+    assert service._check_reported_model_flags(deployment_alias) == []
+    assert service._check_reported_model_flags(reseller_alias) == []
+
+
+def test_graded_summary_counts_basic_and_hard_checks() -> None:
+    results = [
+        _probe(prompt_text=_prompt_for("arithmetic"), response_text="It equals 340."),
+        _probe(prompt_text=_prompt_for("multiply"), response_text="12345"),
+        _probe(prompt_text="What is Python?", response_text="A language."),
+        _probe(prompt_text=_prompt_for("count_letter"), response_text="", error_message="HTTP 500"),
+    ]
+
+    summary = _graded_summary(results)
+
+    assert (summary.passed, summary.total) == (1, 2)
+    assert (summary.basic_passed, summary.basic_total) == (1, 1)
+
+
+def test_capability_flag_needs_most_basic_tasks_failed() -> None:
+    service = _service()
+
+    def report(basic_passed: int, basic_total: int) -> ModelReport:
+        return _report(
+            graded={
+                "passed": basic_passed,
+                "total": basic_total,
+                "basic_passed": basic_passed,
+                "basic_total": basic_total,
+            }
+        )
+
+    flags = service._check_capability_flags(report(1, 4))
+
+    assert [(flag.severity, flag.category) for flag in flags] == [("MEDIUM", "capability")]
+    assert service._check_capability_flags(report(2, 4)) == []
+    assert service._check_capability_flags(report(0, 2)) == []

@@ -58,6 +58,7 @@ FINGERPRINT_PROMPTS: list[dict[str, str]] = [
     {
         "category": "fingerprint",
         "text": "Respond with exactly 10 words about the meaning of life.",
+        "check": "exactly_ten_words",
     },
     {
         "category": "fingerprint",

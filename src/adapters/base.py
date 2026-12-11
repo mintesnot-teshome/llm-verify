@@ -18,11 +18,20 @@ class CompletionResponse:
     latency_ms: float | None = None
     raw_response: dict[str, Any] | None = None
     error: str | None = None
+    # What the API itself says it served; compared with the requested model.
+    response_model: str | None = None
+    response_id: str | None = None
 
     @property
     def is_error(self) -> bool:
         """Check if the response contains an error."""
         return self.error is not None
+
+
+def text_field(data: dict[str, Any], key: str) -> str | None:
+    """Return ``data[key]`` when it is a non-empty string, otherwise None."""
+    value = data.get(key)
+    return value if isinstance(value, str) and value else None
 
 
 class ModelAdapter(ABC):

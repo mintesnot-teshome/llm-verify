@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 
-from src.adapters.base import CompletionResponse, ModelAdapter
+from src.adapters.base import CompletionResponse, ModelAdapter, text_field
 
 
 class OpenAIAdapter(ModelAdapter):
@@ -93,4 +93,6 @@ def _parse_openai_response(data: dict[str, Any], latency_ms: float) -> Completio
         total_tokens=usage.get("total_tokens"),
         latency_ms=latency_ms,
         raw_response=data,
+        response_model=text_field(data, "model"),
+        response_id=text_field(data, "id"),
     )

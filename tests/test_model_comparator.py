@@ -1,10 +1,17 @@
 """Tests for the model comparator service."""
 
+from types import SimpleNamespace
+
 import pytest
 
+from src.prompts.capability import CAPABILITY_PROMPTS
 from src.repositories.result_repo import ResultRepository
 from src.schemas.result import ComparisonRequest
-from src.services.model_comparator import ModelComparatorService
+from src.services.model_comparator import (
+    ModelComparatorService,
+    _graded_agreement,
+    _input_token_profile,
+)
 
 
 async def _create_results(
@@ -15,6 +22,7 @@ async def _create_results(
     latency_base: float = 200.0,
     response_length: int = 500,
     error_count: int = 0,
+    prompt_tokens: int = 50,
 ) -> None:
     """Helper to create mock benchmark results for testing."""
     for i in range(count):
@@ -29,7 +37,7 @@ async def _create_results(
             response_text="" if is_error else "x" * response_length,
             error_message="Error" if is_error else None,
             latency_ms=latency_base + (i * 10),
-            prompt_tokens=50,
+            prompt_tokens=prompt_tokens,
             completion_tokens=100,
             total_tokens=150,
         )
@@ -153,3 +161,97 @@ async def test_compare_requires_model_selector_for_multi_model_run(db_session):
     assert ambiguous.verdict == "INCONCLUSIVE"
     assert "baseline_model_name" in ambiguous.details
     assert selected.verdict == "MATCH"
+
+
+def _probe(
+    text: str,
+    tokens: int | None = None,
+    response: str = "ok",
+    error: str | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        prompt_text=text,
+        prompt_tokens=tokens,
+        response_text=response,
+        error_message=error,
+    )
+
+
+def test_identical_input_tokens_score_full() -> None:
+    baseline = [_probe(f"p{i}", 20 + i) for i in range(6)]
+    suspect = [_probe(f"p{i}", 20 + i) for i in range(6)]
+
+    score, finding = _input_token_profile(baseline, suspect)
+
+    assert score == 1.0
+    assert "match" in finding
+
+
+def test_fixed_input_token_offset_points_to_hidden_prompt() -> None:
+    baseline = [_probe(f"p{i}", 20 + i) for i in range(6)]
+    suspect = [_probe(f"p{i}", 20 + i + 1500) for i in range(6)]
+
+    score, finding = _input_token_profile(baseline, suspect)
+
+    assert score == 0.5
+    assert "+1500" in finding
+    assert "hidden system prompt" in finding
+
+
+def test_varying_input_token_offsets_point_to_another_tokenizer() -> None:
+    baseline = [_probe(f"p{i}", 20 + i) for i in range(6)]
+    suspect = [_probe(f"p{i}", (20 + i) * 2) for i in range(6)]
+
+    score, finding = _input_token_profile(baseline, suspect)
+
+    assert score == 0.0
+    assert "tokenizes text differently" in finding
+
+
+def test_input_token_profile_needs_enough_pairs() -> None:
+    baseline = [_probe(f"p{i}", 20) for i in range(6)]
+    few = [_probe(f"p{i}", 20) for i in range(4)]
+    unreported = [_probe(f"p{i}", None) for i in range(6)]
+
+    assert _input_token_profile(baseline, few) is None
+    assert _input_token_profile(baseline, unreported) is None
+
+
+def test_graded_agreement_compares_right_and_wrong_answers() -> None:
+    prompts = {p["check"]: p["text"] for p in CAPABILITY_PROMPTS if "check" in p}
+    baseline = [
+        _probe(prompts["arithmetic"], response="The result is 340."),
+        _probe(prompts["train_meeting_time"], response="They meet at 11:43 AM."),
+        _probe(prompts["count_letter"], response="9"),
+    ]
+    suspect = [
+        _probe(prompts["arithmetic"], response="The result is 340."),
+        _probe(prompts["train_meeting_time"], response="They meet at 11:43 AM."),
+        _probe(prompts["count_letter"], response="7"),
+    ]
+
+    assert _graded_agreement(baseline, baseline) == 1.0
+    assert _graded_agreement(baseline, suspect) == pytest.approx(2 / 3)
+    assert _graded_agreement(baseline, suspect[:2]) is None
+
+
+@pytest.mark.asyncio
+async def test_hidden_prompt_offset_blocks_match(db_session):
+    """A suspect that adds a fixed block of input tokens cannot be a clean MATCH."""
+    from src.repositories.benchmark_repo import BenchmarkRepository
+
+    bench_repo = BenchmarkRepository(db_session)
+    result_repo = ResultRepository(db_session)
+    run1 = await bench_repo.create("Baseline", "", "identity")
+    run2 = await bench_repo.create("Suspect", "", "identity")
+
+    await _create_results(result_repo, run1.id, "gpt-4o")
+    await _create_results(result_repo, run2.id, "suspect", prompt_tokens=1550)
+
+    score = await ModelComparatorService(db_session).compare(
+        ComparisonRequest(baseline_run_id=run1.id, suspect_run_id=run2.id)
+    )
+
+    assert score.dimensions["input_tokens"] == 0.5
+    assert score.verdict == "INCONCLUSIVE"
+    assert "hidden system prompt" in score.details

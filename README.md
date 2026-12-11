@@ -18,8 +18,9 @@ AI API resellers are committing **model fraud**: they sell access to premium mod
 
 - 🧬 **Behavioral Fingerprinting** — Identify models by how they respond, not what they claim
 - 🆚 **Side-by-Side Comparison** — Compare suspect APIs against verified baselines
-- 🎯 **32 Forensic Prompts** — Identity probes, capability tests, and style analysis
-- 📊 **Multi-Dimensional Scoring** — Latency, token usage, vocabulary, formatting patterns
+- 🎯 **36 Forensic Prompts** — Identity probes, capability tests, and style analysis
+- ✅ **Graded Answers** — Eight probes have one correct answer and are checked automatically
+- 📊 **Multi-Dimensional Scoring** — Writing style, answer correctness, input-token counts, length, latency
 - ⚡ **Async & Fast** — Concurrent API calls with configurable rate limiting
 - 🔌 **Any OpenAI-Compatible API** — Works with any endpoint that speaks the OpenAI protocol
 
@@ -77,8 +78,30 @@ If you have a real API key from the official provider (e.g., Anthropic, OpenAI):
 
 1. **Run benchmarks** against the trusted model (e.g., real Claude API) → baseline
 2. **Run same benchmarks** against the suspect API
-3. **Compare** the two runs — the system analyzes latency, style, token usage, error rates, vocabulary & formatting fingerprints
+3. **Compare** the two runs — see the dimensions below
 4. **Get verdict:** MATCH, MISMATCH, or INCONCLUSIVE
+
+| Dimension           | Weight | What it compares                                                              |
+| ------------------- | ------ | ----------------------------------------------------------------------------- |
+| `style`             | 20%    | Vocabulary, formatting, and structure fingerprints                            |
+| `graded_answers`    | 20%    | Whether both runs got the same exact-answer probes right (capability suite)   |
+| `input_tokens`      | 20%    | Input tokens each endpoint reported for the same prompts                      |
+| `response_length`   | 15%    | Average response length                                                       |
+| `token_usage`       | 10%    | Average total tokens                                                          |
+| `error_rate`        | 10%    | Share of failed probes                                                        |
+| `latency`           | 5%     | Average latency                                                               |
+
+A dimension without enough data is left out and the rest are re-weighted.
+
+**Input tokens are the sharpest signal.** The same model tokenizes the same prompt to the
+same count every time, so the comparison reports one of three findings: the counts match;
+every prompt costs a fixed number of extra tokens (same tokenizer, but each request carries
+extra text such as a hidden system prompt); or the differences vary from prompt to prompt
+(a different tokenizer, meaning a different model, or usage figures the suspect computes
+itself). A fixed offset or varying differences rule out `MATCH`.
+
+These weights and thresholds have not been calibrated against real runs. Treat a score
+near a threshold as a prompt to look at the individual dimensions.
 
 ### Option B: Without a Real API Key (Suspect-Only Analysis)
 
@@ -124,7 +147,9 @@ cannot cryptographically prove model identity.
 | **Self-identifies as a different model**  | Claims to be Claude 3.5 Sonnet when you requested Claude 4, or Sonnet when you paid for Opus |
 | **Mentions "proxy" or "managed server"**  | When asked about itself, the model says it's behind a relay                            |
 | **Slow generation (>10s average and <10 tokens/s)** | Slow even for the amount of text produced — suggests relay overhead or throttling |
-| **Model name mismatch**                   | API returns `model: X` in the header but the model self-identifies as `Y`              |
+| **API reports another model**             | The `model` field in the API's own response names a different model than you requested |
+| **Unexplained input tokens**              | Every request is billed far more input tokens than the prompt needs — an injected system prompt |
+| **Fails basic exact-answer tasks**        | Gets most of the simple arithmetic, JSON, and word-count probes wrong                  |
 | **Inconsistent capabilities**             | Claims abilities it doesn't have, or lacks abilities the real model has                |
 
 #### Supported Protocols
@@ -225,6 +250,9 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep \
 | **similarity**  | HIGH     | Supposedly different models (Opus/Sonnet/Haiku) are actually identical |
 | **latency**     | MEDIUM   | Average response time >10s *and* under 10 output tokens/s              |
 | **proxy**       | MEDIUM   | An identity probe answer mentions a proxy, relay, or intermediary      |
+| **reported_model** | HIGH  | The API's own `model` response field names a different model than requested |
+| **hidden_prompt** | MEDIUM | Every probe was billed 100+ input tokens beyond what the prompt can cost |
+| **capability**  | MEDIUM   | Fewer than half of the basic exact-answer probes were answered correctly |
 | **evidence**    | —        | Too few successful probes; blocks a clean verdict but is not a fraud signal |
 
 ### Verdict Logic
