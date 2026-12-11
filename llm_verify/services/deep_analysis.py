@@ -286,6 +286,8 @@ class DeepAnalysisService:
             error_rate=round(error_rate, 4),
             timeout_rate=round(timeout_count / max(total_probes, 1), 4),
             evidence_quality=evidence_quality,
+            input_tokens_used=sum(r.prompt_tokens or 0 for r in all_results),
+            output_tokens_used=sum(r.completion_tokens or 0 for r in all_results),
             output_tokens_per_second=_output_tokens_per_second(all_results),
             proxy_indicators=_extract_proxy_indicators(all_results),
             response_models=_reported_models(all_results),
@@ -671,6 +673,11 @@ class DeepAnalysisService:
             lines.append(f"  Probes: {report.total_probes}, Errors: {report.errors}")
             lines.append(f"  Evidence quality: {report.evidence_quality}")
             lines.append(f"  Avg latency: {report.avg_latency_ms:.0f}ms")
+            if report.input_tokens_used or report.output_tokens_used:
+                lines.append(
+                    f"  Tokens used: {report.input_tokens_used:,} in, "
+                    f"{report.output_tokens_used:,} out"
+                )
             if report.graded.total:
                 lines.append(
                     f"  Graded answers correct: {report.graded.passed}/{report.graded.total}"

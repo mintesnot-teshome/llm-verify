@@ -273,3 +273,140 @@ async def test_long_error_page_is_cut_short() -> None:
     assert response.error is not None
     assert response.error.startswith("HTTP 502: xxx")
     assert len(response.error) == len("HTTP 502: ") + 2000
+
+
+def _ok() -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"id": "c1", "model": "gpt-4o", "choices": [{"message": {"content": "ok"}}]},
+    )
+
+
+def _retrying(handler: object, max_retries: int = 2) -> GenericAdapter:
+    adapter = _generic(max_retries=max_retries)
+    adapter.retry_backoff = 0
+    _use_transport(adapter, httpx.MockTransport(handler))
+    return adapter
+
+
+async def test_rate_limit_is_retried_until_it_passes() -> None:
+    statuses = iter([429, 503])
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        status = next(statuses, 200)
+        return _ok() if status == 200 else httpx.Response(status, text="slow down")
+
+    response = await _retrying(handler).complete("Say ok")
+
+    assert response.error is None
+    assert response.text == "ok"
+    assert response.retries == 2
+    assert calls == 3
+
+
+async def test_retries_stop_at_the_limit_and_keep_the_last_error() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(500, text="boom")
+
+    response = await _retrying(handler, max_retries=1).complete("Say ok")
+
+    assert response.error == "HTTP 500: boom"
+    assert response.retries == 1
+    assert calls == 2
+
+
+async def test_errors_that_will_not_change_are_not_retried() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(401, text="invalid api key")
+
+    response = await _retrying(handler).complete("Say ok")
+
+    assert response.error == "HTTP 401: invalid api key"
+    assert response.retries == 0
+    assert calls == 1
+
+
+async def test_read_timeout_is_not_retried_but_failed_connection_is() -> None:
+    timeouts = 0
+    connects = 0
+
+    def timing_out(request: httpx.Request) -> httpx.Response:
+        nonlocal timeouts
+        timeouts += 1
+        raise httpx.ReadTimeout("", request=request)
+
+    def refusing_once(request: httpx.Request) -> httpx.Response:
+        nonlocal connects
+        connects += 1
+        if connects == 1:
+            raise httpx.ConnectError("connection refused", request=request)
+        return _ok()
+
+    timed_out = await _retrying(timing_out).complete("Say ok")
+    connected = await _retrying(refusing_once).complete("Say ok")
+
+    assert timed_out.error == "Request failed: ReadTimeout"
+    assert timeouts == 1
+    assert connected.text == "ok"
+    assert connects == 2
+
+
+async def test_no_retries_unless_asked_for() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, text="slow down")
+
+    adapter = _generic()
+    _use_transport(adapter, httpx.MockTransport(handler))
+
+    response = await adapter.complete("Say ok")
+
+    assert response.error == "HTTP 429: slow down"
+    assert calls == 1
+
+
+def test_retry_wait_follows_the_header_within_a_limit() -> None:
+    adapter = _generic()
+
+    assert adapter._retry_wait(0, None) == 1.0
+    assert adapter._retry_wait(2, None) == 4.0
+    assert adapter._retry_wait(0, 7.0) == 7.0
+    assert adapter._retry_wait(0, 3600.0) == 30.0
+    assert adapter._retry_wait(9, None) == 30.0
+
+
+async def test_streaming_refusal_is_remembered_for_later_probes() -> None:
+    streamed = 0
+    plain = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal streamed, plain
+        if json.loads(request.content).get("stream"):
+            streamed += 1
+            return httpx.Response(400, json={"error": "stream is not supported"})
+        plain += 1
+        return _ok()
+
+    adapter = _generic()
+    _use_transport(adapter, httpx.MockTransport(handler))
+
+    for _ in range(3):
+        response = await adapter.complete("Say ok", stream=True)
+        assert response.text == "ok"
+
+    assert streamed == 1
+    assert plain == 3

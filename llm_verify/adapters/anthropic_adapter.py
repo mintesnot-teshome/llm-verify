@@ -3,6 +3,7 @@
 from typing import Any
 
 from llm_verify.adapters.base import (
+    DEFAULT_TIMEOUT_SECONDS,
     CompletionResponse,
     ModelAdapter,
     sum_tokens,
@@ -21,11 +22,12 @@ class AnthropicAdapter(ModelAdapter):
         model_name: str = "claude-sonnet-4-20250514",
         api_key: str = "",
         api_base_url: str = "",
-        timeout: int = 30,
+        timeout: int = DEFAULT_TIMEOUT_SECONDS,
         temperature: float | None = None,
+        max_retries: int = 0,
     ) -> None:
         base = api_base_url or self.DEFAULT_BASE_URL
-        super().__init__(model_name, api_key, base, timeout, temperature)
+        super().__init__(model_name, api_key, base, timeout, temperature, max_retries)
 
     def _build_headers(self) -> dict[str, str]:
         """Build Anthropic-specific headers."""

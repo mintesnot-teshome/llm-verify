@@ -65,6 +65,7 @@ def create_adapter(config: ModelConfig, timeout: int | None = None) -> ModelAdap
         api_base_url=api_base_url,
         timeout=effective_timeout,
         temperature=config.temperature,
+        max_retries=settings.benchmark_max_retries,
     )
 
 

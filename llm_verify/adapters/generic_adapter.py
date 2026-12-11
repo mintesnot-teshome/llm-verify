@@ -1,5 +1,6 @@
 """Generic adapter for OpenAI-compatible APIs (suspect endpoints, local models, etc.)."""
 
+from llm_verify.adapters.base import DEFAULT_TIMEOUT_SECONDS
 from llm_verify.adapters.openai_adapter import OpenAIAdapter
 
 
@@ -15,10 +16,11 @@ class GenericAdapter(OpenAIAdapter):
         model_name: str,
         api_key: str = "",
         api_base_url: str = "",
-        timeout: int = 30,
+        timeout: int = DEFAULT_TIMEOUT_SECONDS,
         temperature: float | None = None,
+        max_retries: int = 0,
     ) -> None:
         if not api_base_url:
             msg = "api_base_url is required for GenericAdapter"
             raise ValueError(msg)
-        super().__init__(model_name, api_key, api_base_url, timeout, temperature)
+        super().__init__(model_name, api_key, api_base_url, timeout, temperature, max_retries)

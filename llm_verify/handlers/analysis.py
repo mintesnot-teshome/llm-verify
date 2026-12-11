@@ -6,11 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from llm_verify.adapters.factory import create_adapter
+from llm_verify.config import get_settings
 from llm_verify.database import get_session
 from llm_verify.models.analysis_job import AnalysisJob
 from llm_verify.repositories.analysis_job_repo import AnalysisJobRepository
 from llm_verify.schemas.analysis import (
     AnalysisJobResponse,
+    AnalysisPlan,
     DeepAnalysisReport,
     DeepAnalysisRequest,
 )
@@ -21,6 +23,7 @@ from llm_verify.services.analysis_jobs import (
     save_report,
 )
 from llm_verify.services.deep_analysis import DeepAnalysisService
+from llm_verify.services.plan import plan_analysis
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
@@ -47,10 +50,19 @@ async def run_deep_analysis(
         DeepAnalysisReport with per-model reports, comparisons, red flags, and verdict.
         The report is saved; ``report_id`` is the ID to fetch it again with.
     """
-    service = DeepAnalysisService(session)
+    service = DeepAnalysisService(session, get_settings().max_concurrent_calls)
     report = await service.analyze(request)
     return await save_report(session, report)
 
+
+@router.post("/deep/plan", response_model=AnalysisPlan)
+async def plan_deep_analysis(request: DeepAnalysisRequest) -> AnalysisPlan:
+    """Say how many requests an analysis would send, without sending any.
+
+    Takes the same body as ``POST /analysis/deep``. Use it to see the size of a
+    run, and roughly its input tokens, before paying for it.
+    """
+    return plan_analysis(request, get_settings().benchmark_max_retries)
 
 @router.post("/deep/jobs", response_model=AnalysisJobResponse, status_code=202)
 async def start_deep_analysis(
