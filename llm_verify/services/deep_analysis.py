@@ -1020,11 +1020,6 @@ def _month_index(cutoff: str) -> int | None:
     if not match:
         return None
     return int(match.group(1)) * 12 + int(match.group(2))
-    if score >= 0.90:
-        return "SAME_MODEL"
-    if score <= 0.50:
-        return "DIFFERENT_MODELS"
-    return "INCONCLUSIVE"
 
 
 def _names_match(requested: str, claimed: str) -> bool:
