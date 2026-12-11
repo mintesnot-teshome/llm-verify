@@ -253,7 +253,33 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep \
 | **reported_model** | HIGH  | The API's own `model` response field names a different model than requested |
 | **hidden_prompt** | MEDIUM | Every probe was billed 100+ input tokens beyond what the prompt can cost |
 | **capability**  | MEDIUM   | Fewer than half of the basic exact-answer probes were answered correctly |
+| **routing**     | MEDIUM   | With `samples` > 1: repeats of one prompt were billed input-token counts more than 2 apart |
 | **evidence**    | —        | Too few successful probes; blocks a clean verdict but is not a fraud signal |
+
+### Optional: Streaming and Repeated Sampling
+
+Three optional request fields make a run more informative. They work on both
+`/api/v1/benchmarks` and `/api/v1/analysis/deep`:
+
+```json
+{
+  "name": "Investigate a reseller",
+  "model_configs": [
+    {"model_name": "claude-opus-4-20250514", "provider": "suspect", "temperature": 0}
+  ],
+  "stream": true,
+  "samples": 3
+}
+```
+
+| Field         | Where            | Default | What it does |
+| ------------- | ---------------- | ------- | ------------ |
+| `stream`      | request          | `false` | Asks for streamed replies and records the time to the first token. The report adds `avg_first_token_ms` and `streamed_tokens_per_second` (speed after the first token, which leaves out queueing). An endpoint that will not stream is probed normally instead. |
+| `samples`     | request          | `1`     | Sends every prompt this many times (maximum 5). The report's `sampling` block then shows whether repeats of one prompt were billed the same input tokens, answered identically, and graded the same. |
+| `temperature` | each model config | unset  | Sent with every probe when set. Left out otherwise, because some models reject the parameter. Use `0` with `samples` so differences between repeats are not just sampling noise. |
+
+`samples` multiplies the cost of a run: 3 samples of all three suites is 108 requests per model.
+A streamed run and a non-streamed run can still be compared; only the speed note needs both streamed.
 
 ### Verdict Logic
 

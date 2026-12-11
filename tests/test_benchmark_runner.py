@@ -140,3 +140,56 @@ async def test_run_benchmark_stores_api_reported_model(db_session):
     results = await ResultRepository(db_session).get_by_run_id(run.id)
     assert {result.response_model for result in results} == {"served-model"}
     assert {result.response_id for result in results} == {"msg_123"}
+
+
+@pytest.mark.asyncio
+async def test_samples_repeat_every_prompt_and_are_numbered(db_session):
+    """Each prompt is sent `samples` times, and each row records which repeat it was."""
+    mock_response = CompletionResponse(text="I am a test model.", first_token_ms=42.0)
+
+    with patch("llm_verify.services.benchmark_runner.create_adapter") as mock_factory:
+        mock_adapter = AsyncMock()
+        mock_adapter.complete.return_value = mock_response
+        mock_factory.return_value = mock_adapter
+
+        service = BenchmarkRunnerService(db_session, max_concurrent=2)
+        request = BenchmarkRunCreate(
+            name="Repeat Test",
+            prompt_suite="identity",
+            samples=3,
+            stream=True,
+            model_configs=[
+                {
+                    "model_name": "test-model",
+                    "provider": "generic",
+                    "api_key": "test-key",
+                    "api_base_url": "https://test.api.com/v1",
+                },
+            ],
+        )
+
+        result = await service.run_benchmark(request)
+
+    stored = await ResultRepository(db_session).get_by_run_id(result.id)
+    prompts = {row.prompt_text for row in stored}
+    assert len(stored) == 3 * len(prompts)
+    assert {row.sample_index for row in stored} == {0, 1, 2}
+    assert all(row.first_token_ms == 42.0 for row in stored)
+    assert all(call.kwargs == {"stream": True} for call in mock_adapter.complete.await_args_list)
+
+
+def test_samples_are_capped():
+    """A request cannot multiply the cost of a run without limit."""
+    with pytest.raises(ValueError, match="samples"):
+        BenchmarkRunCreate(
+            name="Too many",
+            prompt_suite="identity",
+            samples=50,
+            model_configs=[
+                {
+                    "model_name": "test-model",
+                    "provider": "generic",
+                    "api_base_url": "https://test.api.com/v1",
+                },
+            ],
+        )

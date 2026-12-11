@@ -17,6 +17,9 @@ from llm_verify.schemas.result import ModelConfig
 
 logger = logging.getLogger(__name__)
 
+# One finished probe: model, prompt, which repeat it was, and the reply.
+_Probe = tuple[ModelConfig, dict[str, str], int, CompletionResponse]
+
 
 class BenchmarkRunnerService:
     """Orchestrates benchmark runs: loads prompts, calls adapters, stores results."""
@@ -49,7 +52,13 @@ class BenchmarkRunnerService:
             return self._build_response(run, result_count=0)
 
         try:
-            result_count = await self._execute_all(run.id, request.model_configs, prompts)
+            result_count = await self._execute_all(
+                run.id,
+                request.model_configs,
+                prompts,
+                samples=request.samples,
+                stream=request.stream,
+            )
             await self._bench_repo.update_status(run.id, "completed", datetime.now(UTC))
         except Exception:
             logger.exception("Benchmark run %s failed", run.id)
@@ -64,6 +73,8 @@ class BenchmarkRunnerService:
         run_id: str,
         model_configs: list[ModelConfig],
         prompts: list[dict[str, str]],
+        samples: int = 1,
+        stream: bool = False,
     ) -> int:
         """Execute all prompts against all models with concurrency limiting.
 
@@ -71,20 +82,27 @@ class BenchmarkRunnerService:
             run_id: The parent benchmark run ID.
             model_configs: List of model configurations.
             prompts: List of prompt dictionaries.
+            samples: How many times each prompt is sent to each model.
+            stream: Ask for streamed replies so time to first token is measured.
 
         Returns:
             Total number of results stored.
         """
         semaphore = asyncio.Semaphore(self._max_concurrent)
-        tasks: list[asyncio.Task[tuple[ModelConfig, dict[str, str], CompletionResponse]]] = []
+        tasks: list[asyncio.Task[_Probe]] = []
         adapters: list[ModelAdapter] = []
 
         for config in model_configs:
             adapter = create_adapter(config)
             adapters.append(adapter)
             for prompt in prompts:
-                task = asyncio.create_task(self._execute_single(semaphore, adapter, config, prompt))
-                tasks.append(task)
+                for sample_index in range(samples):
+                    task = asyncio.create_task(
+                        self._execute_single(
+                            semaphore, adapter, config, prompt, sample_index, stream
+                        )
+                    )
+                    tasks.append(task)
 
         try:
             completed = await asyncio.gather(*tasks)
@@ -97,8 +115,8 @@ class BenchmarkRunnerService:
         # AsyncSession is not safe for concurrent writes. Network work runs
         # concurrently above; persistence is intentionally serialized here.
         stored_count = 0
-        for config, prompt, response in completed:
-            await self._store_result(run_id, config, prompt, response)
+        for config, prompt, sample_index, response in completed:
+            await self._store_result(run_id, config, prompt, response, sample_index)
             stored_count += 1
         return stored_count
 
@@ -108,7 +126,9 @@ class BenchmarkRunnerService:
         adapter: ModelAdapter,
         config: ModelConfig,
         prompt: dict[str, str],
-    ) -> tuple[ModelConfig, dict[str, str], CompletionResponse]:
+        sample_index: int = 0,
+        stream: bool = False,
+    ) -> _Probe:
         """Execute a single prompt against a single model.
 
         Args:
@@ -116,27 +136,31 @@ class BenchmarkRunnerService:
             adapter: The model adapter to use.
             config: Model configuration.
             prompt: Prompt dictionary with 'category' and 'text'.
+            sample_index: Which repeat of the prompt this is (0-based).
+            stream: Ask for a streamed reply.
         """
         async with semaphore:
-            response = await self._safe_complete(adapter, prompt["text"])
-            return config, prompt, response
+            response = await self._safe_complete(adapter, prompt["text"], stream)
+            return config, prompt, sample_index, response
 
     async def _safe_complete(
         self,
         adapter: ModelAdapter,
         prompt_text: str,
+        stream: bool = False,
     ) -> CompletionResponse:
         """Call adapter.complete with error handling.
 
         Args:
             adapter: The model adapter.
             prompt_text: The prompt to send.
+            stream: Ask for a streamed reply.
 
         Returns:
             A CompletionResponse (may contain an error).
         """
         try:
-            return await adapter.complete(prompt_text)
+            return await adapter.complete(prompt_text, stream=stream)
         except Exception as exc:
             logger.warning("Adapter error for %s: %s", adapter.model_name, exc)
             return CompletionResponse(text="", error=str(exc))
@@ -147,6 +171,7 @@ class BenchmarkRunnerService:
         config: ModelConfig,
         prompt: dict[str, str],
         response: CompletionResponse,
+        sample_index: int = 0,
     ) -> None:
         """Persist a single result to the database.
 
@@ -155,6 +180,7 @@ class BenchmarkRunnerService:
             config: Model configuration.
             prompt: The prompt that was sent.
             response: The response received.
+            sample_index: Which repeat of the prompt this is (0-based).
         """
         await self._result_repo.create(
             benchmark_run_id=run_id,
@@ -172,6 +198,8 @@ class BenchmarkRunnerService:
             # Truncated to the column width; a hostile endpoint controls these.
             response_model=response.response_model[:200] if response.response_model else None,
             response_id=response.response_id[:200] if response.response_id else None,
+            sample_index=sample_index,
+            first_token_ms=response.first_token_ms,
         )
 
     def _build_response(self, run: BenchmarkRun, result_count: int) -> BenchmarkRunResponse:

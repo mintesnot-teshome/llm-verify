@@ -64,6 +64,7 @@ def create_adapter(config: ModelConfig, timeout: int | None = None) -> ModelAdap
         api_key=api_key,
         api_base_url=api_base_url,
         timeout=effective_timeout,
+        temperature=config.temperature,
     )
 
 

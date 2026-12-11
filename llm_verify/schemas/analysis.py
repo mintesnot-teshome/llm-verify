@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from llm_verify.schemas.benchmark import MAX_SAMPLES
 from llm_verify.schemas.result import ModelConfig
 
 
@@ -25,6 +26,19 @@ class DeepAnalysisRequest(BaseModel):
     suites: list[str] = Field(
         default=["identity", "capability", "fingerprint"],
         description="Which prompt suites to run (default: all three)",
+    )
+    samples: int = Field(
+        default=1,
+        ge=1,
+        le=MAX_SAMPLES,
+        description=(
+            "How many times each prompt is sent. Two or more lets the report check "
+            "that repeats of one prompt are handled the same way."
+        ),
+    )
+    stream: bool = Field(
+        default=False,
+        description="Ask for streamed replies so the time to the first token is measured",
     )
 
 
@@ -53,6 +67,30 @@ class GradedSummary(BaseModel):
         description="Correct answers among tasks any current premium model should solve",
     )
     basic_total: int = 0
+
+
+class SamplingSummary(BaseModel):
+    """What repeats of the same prompt showed. Empty unless samples > 1."""
+
+    repeated_prompts: int = Field(
+        default=0,
+        description="Prompts that got two or more successful answers",
+    )
+    input_token_spread: int | None = Field(
+        default=None,
+        description=(
+            "Largest difference in billed input tokens between repeats of one prompt; "
+            "a fixed model bills the same prompt the same every time"
+        ),
+    )
+    unstable_graded: int = Field(
+        default=0,
+        description="Graded prompts answered correctly on some repeats and wrongly on others",
+    )
+    identical_answers: float | None = Field(
+        default=None,
+        description="Share of repeated prompts whose answers were word-for-word identical",
+    )
 
 
 class ModelReport(BaseModel):
@@ -99,6 +137,15 @@ class ModelReport(BaseModel):
         ),
     )
     graded: GradedSummary = Field(default_factory=GradedSummary)
+    avg_first_token_ms: float | None = Field(
+        default=None,
+        description="Average time to the first streamed text; None when nothing was streamed",
+    )
+    streamed_tokens_per_second: float | None = Field(
+        default=None,
+        description="Generation speed after the first token, across streamed probes",
+    )
+    sampling: SamplingSummary = Field(default_factory=SamplingSummary)
     fingerprint: dict[str, object] = Field(default_factory=dict)
 
 

@@ -19,12 +19,14 @@ from llm_verify.schemas.analysis import (
     GradedSummary,
     ModelReport,
     RedFlag,
+    SamplingSummary,
 )
 from llm_verify.schemas.benchmark import BenchmarkRunCreate, PromptSuite
 from llm_verify.schemas.result import ModelConfig
 from llm_verify.services.benchmark_runner import BenchmarkRunnerService
 from llm_verify.services.fingerprint import FingerprintService, fingerprint_similarity
 from llm_verify.services.grading import grade, is_basic_check
+from llm_verify.services.timing import avg_first_token_ms, streamed_tokens_per_second
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,8 @@ MIN_BASIC_PASS_RATE = 0.5
 # overhead this large on every single probe is not framing; it is extra text.
 HIDDEN_PROMPT_TOKEN_THRESHOLD = 100
 MIN_TOKEN_SAMPLES = 3
+# Repeats of one prompt may differ by this many input tokens before it is flagged.
+INPUT_TOKEN_SPREAD_TOLERANCE = 2
 _MIN_CHARS_PER_TOKEN = 2.0
 # Latency only counts as a signal when the endpoint is slow *and* generating
 # few tokens per second; long answers are slow on genuine APIs too.
@@ -135,7 +139,13 @@ class DeepAnalysisService:
         model_reports: list[ModelReport] = []
 
         for config in request.model_configs:
-            report = await self._analyze_single_model(config, request.suites, request.name)
+            report = await self._analyze_single_model(
+                config,
+                request.suites,
+                request.name,
+                samples=request.samples,
+                stream=request.stream,
+            )
             model_reports.append(report)
 
         cross_comparisons = self._cross_compare(model_reports)
@@ -159,6 +169,8 @@ class DeepAnalysisService:
         config: ModelConfig,
         suites: list[str],
         analysis_name: str,
+        samples: int = 1,
+        stream: bool = False,
     ) -> ModelReport:
         """Run all requested suites for a single model and build its report.
 
@@ -166,6 +178,8 @@ class DeepAnalysisService:
             config: The model configuration.
             suites: List of suite names to run.
             analysis_name: Parent analysis name for labeling benchmark runs.
+            samples: How many times each prompt is sent.
+            stream: Ask for streamed replies.
 
         Returns:
             A ModelReport with fingerprint and identity claims.
@@ -182,6 +196,8 @@ class DeepAnalysisService:
                     description=f"Deep analysis: {suite_name} suite",
                     prompt_suite=PromptSuite(suite_name),
                     model_configs=[config],
+                    samples=samples,
+                    stream=stream,
                 )
             )
             run_ids[suite_name] = run_response.id
@@ -222,6 +238,9 @@ class DeepAnalysisService:
             response_models=_reported_models(all_results),
             extra_input_tokens=_extra_input_tokens(all_results),
             graded=_graded_summary(all_results),
+            avg_first_token_ms=avg_first_token_ms(all_results),
+            streamed_tokens_per_second=streamed_tokens_per_second(all_results),
+            sampling=_sampling_summary(all_results),
             fingerprint=fingerprint,
         )
 
@@ -278,6 +297,7 @@ class DeepAnalysisService:
             flags.extend(self._check_reported_model_flags(report))
             flags.extend(self._check_hidden_prompt_flags(report))
             flags.extend(self._check_capability_flags(report))
+            flags.extend(self._check_routing_flags(report))
         for comp in comparisons:
             flags.extend(self._check_similarity_flags(comp))
         return sorted(flags, key=lambda f: {"HIGH": 0, "MEDIUM": 1, "LOW": 2}.get(f.severity, 3))
@@ -326,6 +346,26 @@ class DeepAnalysisService:
                     "the prompt can account for; consistent with an injected system prompt"
                 ),
                 evidence="Smallest overhead across all probes with reported input tokens",
+            )
+        ]
+
+    def _check_routing_flags(self, report: ModelReport) -> list[RedFlag]:
+        """Flag repeats of one prompt that were billed different input tokens."""
+        spread = report.sampling.input_token_spread
+        if spread is None or spread <= INPUT_TOKEN_SPREAD_TOLERANCE:
+            return []
+        return [
+            RedFlag(
+                severity="MEDIUM",
+                category="routing",
+                description=(
+                    f"The same prompt was billed input-token counts up to {spread} apart "
+                    "across repeats; requests are not all handled the same way"
+                ),
+                evidence=(
+                    "One model tokenizes one prompt to one count. A changing count means "
+                    "requests reach different models, or carry different injected text."
+                ),
             )
         ]
 
@@ -516,6 +556,14 @@ class DeepAnalysisService:
                 lines.append(
                     f"  Graded answers correct: {report.graded.passed}/{report.graded.total}"
                 )
+            if report.avg_first_token_ms is not None:
+                lines.append(f"  Time to first token: {report.avg_first_token_ms:.0f}ms")
+            if report.streamed_tokens_per_second is not None:
+                lines.append(
+                    f"  Speed after first token: {report.streamed_tokens_per_second:.1f} tokens/s"
+                )
+            if report.sampling.repeated_prompts:
+                lines.append(_sampling_line(report.sampling))
             if report.response_models:
                 lines.append(f"  API-reported model: {', '.join(report.response_models[:3])}")
             if report.identity_claims:
@@ -693,6 +741,48 @@ def _graded_summary(results: list[BenchmarkResult]) -> GradedSummary:
         basic_passed=basic_passed,
         basic_total=basic_total,
     )
+
+
+def _sampling_summary(results: list[BenchmarkResult]) -> SamplingSummary:
+    """Summarize how repeats of the same prompt compare with each other."""
+    by_prompt: dict[str, list[BenchmarkResult]] = {}
+    for r in results:
+        if r.response_text and not r.error_message:
+            by_prompt.setdefault(r.prompt_text, []).append(r)
+    repeated = [group for group in by_prompt.values() if len(group) > 1]
+    if not repeated:
+        return SamplingSummary()
+
+    spreads: list[int] = []
+    unstable = identical = 0
+    for group in repeated:
+        tokens = [r.prompt_tokens for r in group if r.prompt_tokens is not None]
+        if len(tokens) > 1:
+            spreads.append(max(tokens) - min(tokens))
+        grades = {grade(r.prompt_text, r.response_text or "") for r in group}
+        if grades == {True, False}:
+            unstable += 1
+        if len({(r.response_text or "").strip() for r in group}) == 1:
+            identical += 1
+
+    return SamplingSummary(
+        repeated_prompts=len(repeated),
+        input_token_spread=max(spreads) if spreads else None,
+        unstable_graded=unstable,
+        identical_answers=round(identical / len(repeated), 4),
+    )
+
+
+def _sampling_line(sampling: SamplingSummary) -> str:
+    """One summary line describing what repeated prompts showed."""
+    parts = [f"{sampling.repeated_prompts} prompts repeated"]
+    if sampling.identical_answers is not None:
+        parts.append(f"{sampling.identical_answers:.0%} answered identically")
+    if sampling.input_token_spread is not None:
+        parts.append(f"input tokens vary by up to {sampling.input_token_spread}")
+    if sampling.unstable_graded:
+        parts.append(f"{sampling.unstable_graded} graded answers changed between repeats")
+    return "  Repeats: " + ", ".join(parts)
 
 
 def _evidence_quality(

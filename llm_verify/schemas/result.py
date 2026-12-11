@@ -21,6 +21,15 @@ class ModelConfig(BaseModel):
         pattern=r"^(openai|anthropic|)$",
         description="API protocol to use (openai or anthropic). Auto-detected from provider if empty.",
     )
+    temperature: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=2.0,
+        description=(
+            "Sampling temperature sent with every probe. Left out of the request when "
+            "unset, because some models reject the parameter."
+        ),
+    )
 
 
 class BenchmarkResultResponse(BaseModel):
@@ -41,6 +50,8 @@ class BenchmarkResultResponse(BaseModel):
     total_tokens: int | None = None
     response_model: str | None = None
     response_id: str | None = None
+    sample_index: int | None = None
+    first_token_ms: float | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
