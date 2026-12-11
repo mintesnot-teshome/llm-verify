@@ -20,7 +20,7 @@
 | ------------ | ------------------------------------------------------------------------------------------------------ |
 | **Name**     | LLM Verify                                                                                             |
 | **Domain**   | AI model verification & benchmarking — detect model fraud (e.g., resold APIs misrepresenting identity) |
-| **Stack**    | Python 3.12+ · FastAPI · Pydantic v2 · httpx (async) · SQLAlchemy 2.0 (async) · Alembic                |
+| **Stack**    | Python 3.12+ · FastAPI · Pydantic v2 · httpx (async) · SQLAlchemy 2.0 (async)                          |
 | **Database** | SQLite (dev & prod — file-based, zero-config)                                                          |
 | **Scale**    | Single-node CLI + web dashboard · benchmarks run locally or via CI                                     |
 | **Repo**     | `benchmark/`                                                                                           |
@@ -210,9 +210,6 @@ benchmark/
 │   ├── test_model_comparator.py
 │   └── test_adapters/
 │       └── test_generic_adapter.py
-├── alembic/                     # Database migrations
-│   └── versions/
-├── alembic.ini
 ├── .env.example
 ├── .gitignore
 ├── pyproject.toml

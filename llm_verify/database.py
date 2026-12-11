@@ -43,7 +43,7 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def init_db() -> None:
-    """Create all tables (for development; use Alembic in production)."""
+    """Create missing tables, and add columns a newer version introduced."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(add_missing_columns)

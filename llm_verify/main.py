@@ -58,7 +58,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="LLM Verify",
     description="Detect fake AI APIs — LLM fingerprinting toolkit to verify model identity and catch AI model fraud",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
