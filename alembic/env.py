@@ -7,8 +7,8 @@ from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from src.database import Base
-from src.models import BenchmarkResult, BenchmarkRun  # noqa: F401
+from llm_verify.database import Base
+from llm_verify.models import BenchmarkResult, BenchmarkRun  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:

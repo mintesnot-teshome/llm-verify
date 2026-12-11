@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.adapters.base import CompletionResponse
-from src.repositories.result_repo import ResultRepository
-from src.schemas.benchmark import BenchmarkRunCreate
-from src.services.benchmark_runner import BenchmarkRunnerService
+from llm_verify.adapters.base import CompletionResponse
+from llm_verify.repositories.result_repo import ResultRepository
+from llm_verify.schemas.benchmark import BenchmarkRunCreate
+from llm_verify.services.benchmark_runner import BenchmarkRunnerService
 
 
 @pytest.mark.asyncio
@@ -21,7 +21,7 @@ async def test_run_benchmark_creates_run_and_stores_results(db_session):
         latency_ms=150.0,
     )
 
-    with patch("src.services.benchmark_runner.create_adapter") as mock_factory:
+    with patch("llm_verify.services.benchmark_runner.create_adapter") as mock_factory:
         mock_adapter = AsyncMock()
         mock_adapter.complete.return_value = mock_response
         mock_factory.return_value = mock_adapter
@@ -58,7 +58,7 @@ async def test_run_benchmark_handles_adapter_error(db_session):
         error="Connection timeout",
     )
 
-    with patch("src.services.benchmark_runner.create_adapter") as mock_factory:
+    with patch("llm_verify.services.benchmark_runner.create_adapter") as mock_factory:
         mock_adapter = AsyncMock()
         mock_adapter.complete.return_value = mock_response
         mock_factory.return_value = mock_adapter
@@ -103,7 +103,7 @@ async def test_run_benchmark_invalid_suite_fails(db_session):
         ],
     )
 
-    with patch("src.services.benchmark_runner.PROMPT_SUITES", {"identity": []}):
+    with patch("llm_verify.services.benchmark_runner.PROMPT_SUITES", {"identity": []}):
         result = await service.run_benchmark(request)
         assert result.status == "failed"
 
@@ -117,7 +117,7 @@ async def test_run_benchmark_stores_api_reported_model(db_session):
         response_id="msg_123",
     )
 
-    with patch("src.services.benchmark_runner.create_adapter") as mock_factory:
+    with patch("llm_verify.services.benchmark_runner.create_adapter") as mock_factory:
         mock_adapter = AsyncMock()
         mock_adapter.complete.return_value = mock_response
         mock_factory.return_value = mock_adapter

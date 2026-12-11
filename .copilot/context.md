@@ -68,7 +68,7 @@ The system compares the suspect's responses against known baselines from verifie
 The suspect provider in the adapter factory now defaults to **Anthropic Messages protocol** (not OpenAI).
 This is configured via:
 
-- `_DEFAULT_PROTOCOL` map in `src/adapters/factory.py` — `suspect` → `anthropic`
+- `_DEFAULT_PROTOCOL` map in `llm_verify/adapters/factory.py` — `suspect` → `anthropic`
 - Can be overridden per-request via `protocol` field on `ModelConfig` schema
 - Auth uses `x-api-key` header (Anthropic style), NOT `Authorization: Bearer` (OpenAI style)
 
@@ -93,12 +93,12 @@ This is configured via:
 
 **Files involved:**
 
-- `src/services/benchmark_runner.py` — orchestrates a full benchmark run
-- `src/adapters/base.py` — defines `ModelAdapter` interface
-- `src/adapters/generic_adapter.py` — OpenAI-compatible adapter for suspect APIs
-- `src/prompts/identity.py` — identity probe prompt suite
-- `src/schemas/benchmark.py` — request/response models
-- `src/repositories/result_repo.py` — stores results
+- `llm_verify/services/benchmark_runner.py` — orchestrates a full benchmark run
+- `llm_verify/adapters/base.py` — defines `ModelAdapter` interface
+- `llm_verify/adapters/generic_adapter.py` — OpenAI-compatible adapter for suspect APIs
+- `llm_verify/prompts/identity.py` — identity probe prompt suite
+- `llm_verify/schemas/benchmark.py` — request/response models
+- `llm_verify/repositories/result_repo.py` — stores results
 
 **Flow:**
 
@@ -115,9 +115,9 @@ benchmark_runner.run(config) →
 
 **Files involved:**
 
-- `src/services/model_comparator.py` — compares two sets of benchmark results
-- `src/services/fingerprint.py` — statistical fingerprinting algorithms
-- `src/repositories/result_repo.py` — fetches stored results
+- `llm_verify/services/model_comparator.py` — compares two sets of benchmark results
+- `llm_verify/services/fingerprint.py` — statistical fingerprinting algorithms
+- `llm_verify/repositories/result_repo.py` — fetches stored results
 
 **Comparison dimensions:**
 
@@ -140,7 +140,7 @@ benchmark_runner.run(config) →
   - `ModelConfig` now has `protocol` field for OpenAI/Anthropic override
   - First benchmark run against opuscode.pro confirmed fraud: Claude 3.5 Sonnet served as Sonnet 4
   - README updated with no-API-key usage guide and red flags documentation
-  - Server runs on port 8001 (via `python -m uvicorn src.main:app --host 127.0.0.1 --port 8001`)
+  - Server runs on port 8001 (via `python -m uvicorn llm_verify.main:app --host 127.0.0.1 --port 8001`)
 
 ---
 

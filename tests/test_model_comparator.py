@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.prompts.capability import CAPABILITY_PROMPTS
-from src.repositories.result_repo import ResultRepository
-from src.schemas.result import ComparisonRequest
-from src.services.model_comparator import (
+from llm_verify.prompts.capability import CAPABILITY_PROMPTS
+from llm_verify.repositories.result_repo import ResultRepository
+from llm_verify.schemas.result import ComparisonRequest
+from llm_verify.services.model_comparator import (
     ModelComparatorService,
     _graded_agreement,
     _input_token_profile,
@@ -46,7 +46,7 @@ async def _create_results(
 @pytest.mark.asyncio
 async def test_compare_similar_runs_returns_match(db_session):
     """Two runs with similar metrics should return MATCH."""
-    from src.repositories.benchmark_repo import BenchmarkRepository
+    from llm_verify.repositories.benchmark_repo import BenchmarkRepository
 
     bench_repo = BenchmarkRepository(db_session)
     result_repo = ResultRepository(db_session)
@@ -71,7 +71,7 @@ async def test_compare_similar_runs_returns_match(db_session):
 @pytest.mark.asyncio
 async def test_compare_different_runs_returns_mismatch(db_session):
     """Two runs with very different metrics should return MISMATCH."""
-    from src.repositories.benchmark_repo import BenchmarkRepository
+    from llm_verify.repositories.benchmark_repo import BenchmarkRepository
 
     bench_repo = BenchmarkRepository(db_session)
     result_repo = ResultRepository(db_session)
@@ -114,7 +114,7 @@ async def test_compare_empty_runs_returns_inconclusive(db_session):
 @pytest.mark.asyncio
 async def test_compare_fails_closed_with_too_few_results(db_session):
     """A high similarity score must not become MATCH with weak evidence."""
-    from src.repositories.benchmark_repo import BenchmarkRepository
+    from llm_verify.repositories.benchmark_repo import BenchmarkRepository
 
     bench_repo = BenchmarkRepository(db_session)
     result_repo = ResultRepository(db_session)
@@ -135,7 +135,7 @@ async def test_compare_fails_closed_with_too_few_results(db_session):
 @pytest.mark.asyncio
 async def test_compare_requires_model_selector_for_multi_model_run(db_session):
     """Results from different models must never be blended into one score."""
-    from src.repositories.benchmark_repo import BenchmarkRepository
+    from llm_verify.repositories.benchmark_repo import BenchmarkRepository
 
     bench_repo = BenchmarkRepository(db_session)
     result_repo = ResultRepository(db_session)
@@ -238,7 +238,7 @@ def test_graded_agreement_compares_right_and_wrong_answers() -> None:
 @pytest.mark.asyncio
 async def test_hidden_prompt_offset_blocks_match(db_session):
     """A suspect that adds a fixed block of input tokens cannot be a clean MATCH."""
-    from src.repositories.benchmark_repo import BenchmarkRepository
+    from llm_verify.repositories.benchmark_repo import BenchmarkRepository
 
     bench_repo = BenchmarkRepository(db_session)
     result_repo = ResultRepository(db_session)

@@ -40,8 +40,8 @@ cp .env.example .env
 # Edit .env: set API_ACCESS_KEY and your provider keys
 
 # 4. Run the API server
-uvicorn src.main:app --reload
-# or: benchmarker serve --reload
+uvicorn llm_verify.main:app --reload
+# or: llm-verify serve --reload
 
 # 5. Run tests
 pytest
@@ -282,7 +282,7 @@ prompt suite and compare it with the suspect run.
 ## Project Structure
 
 ```
-src/
+llm_verify/
 ├── adapters/      # AI provider API clients (OpenAI, Anthropic, generic)
 ├── handlers/      # FastAPI route handlers
 ├── models/        # SQLAlchemy ORM models

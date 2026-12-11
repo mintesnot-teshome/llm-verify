@@ -3,10 +3,10 @@
 import pytest
 from fastapi import HTTPException
 
-from src.handlers.benchmarks import list_benchmarks
-from src.handlers.results import get_fingerprint
-from src.repositories.benchmark_repo import BenchmarkRepository
-from src.repositories.result_repo import ResultRepository
+from llm_verify.handlers.benchmarks import list_benchmarks
+from llm_verify.handlers.results import get_fingerprint
+from llm_verify.repositories.benchmark_repo import BenchmarkRepository
+from llm_verify.repositories.result_repo import ResultRepository
 
 
 @pytest.mark.asyncio

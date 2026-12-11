@@ -1,6 +1,6 @@
 """Tests for the installed command-line entry point."""
 
-from src.cli import main
+from llm_verify.cli import main
 
 
 def test_cli_help_is_available(capsys) -> None:

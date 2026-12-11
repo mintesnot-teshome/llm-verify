@@ -1,7 +1,7 @@
 """Tests for the model name and id each API reports in its own response."""
 
-from src.adapters.anthropic_adapter import _parse_anthropic_response
-from src.adapters.openai_adapter import _parse_openai_response
+from llm_verify.adapters.anthropic_adapter import _parse_anthropic_response
+from llm_verify.adapters.openai_adapter import _parse_openai_response
 
 
 def test_anthropic_response_metadata_is_captured() -> None:

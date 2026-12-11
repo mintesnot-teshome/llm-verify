@@ -3,9 +3,9 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from src.prompts.capability import CAPABILITY_PROMPTS
-from src.schemas.analysis import ModelReport, RedFlag
-from src.services.deep_analysis import (
+from llm_verify.prompts.capability import CAPABILITY_PROMPTS
+from llm_verify.schemas.analysis import ModelReport, RedFlag
+from llm_verify.services.deep_analysis import (
     DeepAnalysisService,
     _evidence_quality,
     _extra_input_tokens,

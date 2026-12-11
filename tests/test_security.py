@@ -8,9 +8,9 @@ from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from src.config import Settings, get_settings
-from src.main import app
-from src.security import require_api_access, validate_outbound_api_url
+from llm_verify.config import Settings, get_settings
+from llm_verify.main import app
+from llm_verify.security import require_api_access, validate_outbound_api_url
 
 
 def _request() -> Request:

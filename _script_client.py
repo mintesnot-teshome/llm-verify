@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from src.config import get_settings
+from llm_verify.config import get_settings
 
 BASE = os.environ.get("LLM_VERIFY_URL", "http://127.0.0.1:8001")
 

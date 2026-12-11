@@ -118,7 +118,7 @@
 - ✅ Dependency injection via FastAPI `Depends()`
 - ✅ Strict separation: handlers → services → repositories → models
 - ✅ Each layer has a single responsibility
-- ✅ Config is centralized in one place (`src/config.py`)
+- ✅ Config is centralized in one place (`llm_verify/config.py`)
 
 ---
 
@@ -166,7 +166,7 @@
 
 ```
 benchmark/
-├── src/
+├── llm_verify/
 │   ├── __init__.py
 │   ├── main.py                  # FastAPI app entry point
 │   ├── config.py                # Pydantic Settings configuration
@@ -261,7 +261,7 @@ DATABASE_URL=sqlite+aiosqlite:///./benchmarker.db
 
 ## ✅ TESTING
 
-- **Test alongside code** — tests mirror `src/` structure
+- **Test alongside code** — tests mirror `llm_verify/` structure
 - **Mock all externals** — API calls, database, file system
 - **Cover edge cases** — empty inputs, timeouts, malformed responses
 - **Target 80% coverage** minimum

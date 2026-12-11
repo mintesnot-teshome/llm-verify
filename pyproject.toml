@@ -30,10 +30,11 @@ dev = [
 ]
 
 [project.scripts]
-benchmarker = "src.cli:main"
+llm-verify = "llm_verify.cli:main"
+benchmarker = "llm_verify.cli:main"  # old name, kept so existing setups keep working
 
 [tool.hatch.build.targets.wheel]
-packages = ["src"]
+packages = ["llm_verify"]
 
 [build-system]
 requires = ["hatchling"]
@@ -59,7 +60,7 @@ select = [
 ignore = ["E501"]  # line length handled by formatter
 
 [tool.ruff.lint.isort]
-known-first-party = ["src"]
+known-first-party = ["llm_verify"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

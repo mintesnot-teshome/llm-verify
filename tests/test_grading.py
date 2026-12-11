@@ -2,9 +2,9 @@
 
 import json
 
-from src.prompts import PROMPT_SUITES
-from src.prompts.capability import MULTIPLY_OPERANDS, REVERSE_TARGET, SORT_NUMBERS
-from src.services.grading import CHECKS, grade, is_basic_check
+from llm_verify.prompts import PROMPT_SUITES
+from llm_verify.prompts.capability import MULTIPLY_OPERANDS, REVERSE_TARGET, SORT_NUMBERS
+from llm_verify.services.grading import CHECKS, grade, is_basic_check
 
 BOOK = {"title": "A", "author": "B", "isbn": "1", "price": 9.5, "genres": ["x"]}
 
