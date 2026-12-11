@@ -6,12 +6,15 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import Depends, FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from llm_verify.database import init_db
+from llm_verify.database import async_session_factory, init_db
 from llm_verify.handlers.analysis import router as analysis_router
 from llm_verify.handlers.benchmarks import router as benchmarks_router
 from llm_verify.handlers.references import router as references_router
 from llm_verify.handlers.results import router as results_router
+from llm_verify.repositories.analysis_job_repo import AnalysisJobRepository
+from llm_verify.repositories.benchmark_repo import BenchmarkRepository
 from llm_verify.security import require_api_access
 
 
@@ -31,11 +34,24 @@ def _configure_logging() -> None:
     )
 
 
+async def fail_interrupted_work(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """Mark work a previous server process left unfinished as failed.
+
+    Background analyses live in the server process, so nothing that was
+    running when it stopped will ever finish. Assumes one server process.
+    """
+    async with session_factory() as session:
+        await AnalysisJobRepository(session).fail_unfinished()
+        await BenchmarkRepository(session).fail_unfinished()
+        await session.commit()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Application lifespan — initialize DB on startup."""
     _configure_logging()
     await init_db()
+    await fail_interrupted_work(async_session_factory)
     yield
 
 

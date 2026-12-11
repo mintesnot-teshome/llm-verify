@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -97,3 +97,19 @@ class BenchmarkRepository:
             run.completed_at = completed_at
         await self._session.flush()
         return run
+
+    async def fail_unfinished(self) -> int:
+        """Mark runs left pending or running by a previous server process as failed.
+
+        Returns:
+            How many runs were marked.
+        """
+        unfinished = await self._session.execute(
+            select(BenchmarkRun.id).where(BenchmarkRun.status.in_(("pending", "running")))
+        )
+        run_ids = list(unfinished.scalars().all())
+        if run_ids:
+            await self._session.execute(
+                update(BenchmarkRun).where(BenchmarkRun.id.in_(run_ids)).values(status="failed")
+            )
+        return len(run_ids)

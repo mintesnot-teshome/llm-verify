@@ -125,6 +125,9 @@ The same two operations exist on the API as `POST /api/v1/references/export` and
 | POST   | `/api/v1/results/compare`          | Compare two runs (fraud detection)        |
 | GET    | `/api/v1/results/{id}/fingerprint` | Generate behavioral fingerprint           |
 | POST   | `/api/v1/analysis/deep`            | **Run deep analysis — full fraud report** |
+| POST   | `/api/v1/analysis/deep/jobs`       | Start a deep analysis in the background   |
+| GET    | `/api/v1/analysis/deep/jobs`       | List running and saved analyses           |
+| GET    | `/api/v1/analysis/deep/jobs/{id}`  | Get one analysis and its report           |
 | POST   | `/api/v1/references/export`      | Turn a trusted run into a reference file  |
 | POST   | `/api/v1/references/compare`     | Compare a suspect run against a reference |
 
@@ -298,6 +301,29 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep \
   "summary": "Deep Analysis — Verdict: FRAUD_DETECTED\n..."
 }
 ```
+
+### Running in the Background
+
+`POST /api/v1/analysis/deep` keeps the request open until the analysis has finished, which can
+take minutes. To get an answer at once, start it as a job and poll:
+
+```bash
+# Start: returns 202 with {"id": "...", "status": "running", ...}
+curl -X POST http://localhost:8000/api/v1/analysis/deep/jobs \
+  -H "Authorization: Bearer $API_ACCESS_KEY" -H "Content-Type: application/json" \
+  -d '{"model_configs": [{"model_name": "Opus 4.6", "provider": "suspect"}]}'
+
+# Poll until status is "completed" (with the full report) or "failed" (with the reason)
+curl http://localhost:8000/api/v1/analysis/deep/jobs/<id> \
+  -H "Authorization: Bearer $API_ACCESS_KEY"
+```
+
+- Every report is saved, including those from the blocking endpoint, whose response carries the
+  `report_id` to fetch it again. `GET /api/v1/analysis/deep/jobs` lists them, newest first.
+- The request itself is never stored, so API keys sent in `model_configs` are not written to the database.
+- At most 2 analyses run at once; a third gets `429` until one finishes.
+- Jobs run inside the server process. If the server stops, running jobs are marked `failed` at the
+  next start and must be started again. Run a single server process.
 
 ### Red Flag Categories
 

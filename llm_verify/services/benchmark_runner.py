@@ -45,6 +45,10 @@ class BenchmarkRunnerService:
             prompt_suite=request.prompt_suite.value,
         )
         await self._bench_repo.update_status(run.id, "running")
+        # Commit before the slow network phase. SQLite allows one writer at a
+        # time, and an open write transaction would block every other request
+        # that writes for as long as the probes take.
+        await self._session.commit()
 
         prompts = PROMPT_SUITES.get(request.prompt_suite.value, [])
         if not prompts:

@@ -172,6 +172,10 @@ class CrossModelComparison(BaseModel):
 class DeepAnalysisReport(BaseModel):
     """Complete deep analysis report with all findings."""
 
+    report_id: str | None = Field(
+        default=None,
+        description="ID the report is saved under; fetch it again from /analysis/deep/jobs/{id}",
+    )
     name: str
     started_at: datetime
     completed_at: datetime | None = None
@@ -186,3 +190,19 @@ class DeepAnalysisReport(BaseModel):
         ),
     )
     summary: str = Field(default="", description="Human-readable summary")
+
+
+class AnalysisJobResponse(BaseModel):
+    """A deep analysis that is running, finished, or failed."""
+
+    id: str
+    name: str
+    status: Literal["running", "completed", "failed"]
+    created_at: datetime
+    completed_at: datetime | None = None
+    verdict: str | None = Field(default=None, description="Set once the analysis has completed")
+    error: str | None = Field(default=None, description="Why a failed analysis has no report")
+    report: DeepAnalysisReport | None = Field(
+        default=None,
+        description="The full report; only on a completed analysis fetched by ID",
+    )
