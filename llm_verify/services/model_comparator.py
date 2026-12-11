@@ -2,6 +2,7 @@
 
 import logging
 import statistics
+from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +24,16 @@ MIN_GRADED_PAIRS = 3
 # Input-token differences within this many tokens of each other count as one
 # fixed offset (same tokenizer, extra text) rather than different tokenizers.
 TOKEN_OFFSET_TOLERANCE = 2
+
+
+@dataclass(frozen=True)
+class ComparisonOutcome:
+    """The result of scoring one set of results against another."""
+
+    overall_similarity: float
+    dimensions: dict[str, float]
+    verdict: str
+    details: str
 
 
 class ModelComparatorService:
@@ -56,19 +67,39 @@ class ModelComparatorService:
         if suspect_issue:
             return self._inconclusive(request, suspect_issue)
 
+        outcome = self.score(baseline, suspect)
+        return ComparisonScore(
+            baseline_run_id=request.baseline_run_id,
+            suspect_run_id=request.suspect_run_id,
+            overall_similarity=outcome.overall_similarity,
+            dimensions=outcome.dimensions,
+            verdict=outcome.verdict,
+            details=outcome.details,
+        )
+
+    def score(
+        self,
+        baseline: list[BenchmarkResult],
+        suspect: list[BenchmarkResult],
+    ) -> ComparisonOutcome:
+        """Score one model's suspect results against one model's trusted results.
+
+        Does not touch the database, so the trusted side can come from a stored
+        run or from a reference file.
+
+        Args:
+            baseline: Results from the trusted model.
+            suspect: Results from the model under test.
+
+        Returns:
+            The similarity, per-dimension scores, verdict and explanation.
+        """
         evidence_issue = _comparison_evidence_issue(baseline, suspect)
         if evidence_issue:
             side, reason = evidence_issue
             if side == "suspect":
-                return ComparisonScore(
-                    baseline_run_id=request.baseline_run_id,
-                    suspect_run_id=request.suspect_run_id,
-                    overall_similarity=0.0,
-                    dimensions={"evidence_quality": 0.0},
-                    verdict="MISMATCH",
-                    details=reason,
-                )
-            return self._inconclusive(request, reason)
+                return ComparisonOutcome(0.0, {"evidence_quality": 0.0}, "MISMATCH", reason)
+            return ComparisonOutcome(0.5, {}, "INCONCLUSIVE", reason)
 
         dimensions = self._compute_dimensions(baseline, suspect)
         notes: list[str] = []
@@ -86,9 +117,7 @@ class ModelComparatorService:
             # tokenized like the baseline's. That is not a clean match.
             verdict = "INCONCLUSIVE"
 
-        return ComparisonScore(
-            baseline_run_id=request.baseline_run_id,
-            suspect_run_id=request.suspect_run_id,
+        return ComparisonOutcome(
             overall_similarity=round(overall, 4),
             dimensions=dimensions,
             verdict=verdict,
