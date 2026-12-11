@@ -67,6 +67,10 @@ class ModelReport(BaseModel):
     error_rate: float = 0.0
     timeout_rate: float = 0.0
     evidence_quality: Literal["SUFFICIENT", "DEGRADED", "INSUFFICIENT"] = "INSUFFICIENT"
+    output_tokens_per_second: float | None = Field(
+        default=None,
+        description="Generation speed across successful probes; None when none were timed",
+    )
     proxy_indicators: list[str] = Field(
         default_factory=list,
         description="Response excerpts that mention a proxy, relay, or intermediary",

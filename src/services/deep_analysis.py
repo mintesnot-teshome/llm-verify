@@ -27,9 +27,43 @@ logger = logging.getLogger(__name__)
 
 MIN_VALID_PROBES = 8
 MIN_SUCCESS_RATE = 0.80
+# Latency only counts as a signal when the endpoint is slow *and* generating
+# few tokens per second; long answers are slow on genuine APIs too.
+SLOW_AVG_LATENCY_MS = 10_000
+MIN_PLAUSIBLE_TOKENS_PER_SECOND = 10.0
+_CHARS_PER_TOKEN = 4.0
+
+# Tier words that distinguish priced variants within one model family.
+_TIER_TOKENS: dict[str, tuple[str, ...]] = {
+    "claude": ("opus", "sonnet", "haiku"),
+    "gpt": ("mini", "nano"),
+    "gemini": ("ultra", "pro", "flash", "nano"),
+}
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        (
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+        ),
+        start=1,
+    )
+}
 
 _MODEL_NAME_SOURCE = (
-    r"(claude(?:[- ](?:opus|sonnet|haiku))?[- ]?\d+(?:[.\-]\d+)?"
+    # Claude: a tier with an optional version ("claude sonnet", "claude opus 4.5"),
+    # or a version with an optional trailing tier ("claude-3-5-sonnet-20241022").
+    r"(claude(?:[- ](?:opus|sonnet|haiku)(?:[- ]?\d+(?:[.\-]\d+)?)?|[- ]?\d+(?:[.\-]\d+)?)"
     r"(?:[- ](?:opus|sonnet|haiku))?(?:[- ]\d{6,8})?|"
     r"gpt[- ]\d[\w.\-]*|gemini[- ][\w.\-]*|"
     r"llama[- ]\d[\w.\-]*|mistral[\w.\-]*|kimi[\w.\-]*|command[\w.\-]*)"
@@ -170,6 +204,7 @@ class DeepAnalysisService:
             error_rate=round(error_rate, 4),
             timeout_rate=round(timeout_count / max(total_probes, 1), 4),
             evidence_quality=evidence_quality,
+            output_tokens_per_second=_output_tokens_per_second(all_results),
             proxy_indicators=_extract_proxy_indicators(all_results),
             fingerprint=fingerprint,
         )
@@ -253,6 +288,12 @@ class DeepAnalysisService:
 
         severity = "HIGH" if report.evidence_quality == "INSUFFICIENT" else "MEDIUM"
         success_rate = report.successful_probes / max(report.total_probes, 1)
+        evidence = f"Success rate: {success_rate:.1%}; failed probes can hide identity mismatches"
+        if report.successful_probes == 0:
+            evidence = (
+                "No probe succeeded; check the API key, base URL, and model name "
+                "before drawing any conclusion"
+            )
         return [
             RedFlag(
                 severity=severity,
@@ -261,25 +302,30 @@ class DeepAnalysisService:
                     f"{report.evidence_quality.title()} evidence: "
                     f"{report.successful_probes}/{report.total_probes} probes succeeded"
                 ),
-                evidence=(
-                    f"Success rate: {success_rate:.1%}; failed probes can hide identity mismatches"
-                ),
+                evidence=evidence,
             )
         ]
 
     def _check_latency_flags(self, report: ModelReport) -> list[RedFlag]:
-        """Check for latency anomalies suggesting a proxy/relay."""
-        flags: list[RedFlag] = []
-        if report.avg_latency_ms > 10_000:
-            flags.append(
-                RedFlag(
-                    severity="MEDIUM",
-                    category="latency",
-                    description=f"Very high average latency ({report.avg_latency_ms:.0f}ms) suggests proxy/relay",
-                    evidence=f"Average across {report.total_probes} probes",
-                )
+        """Flag endpoints that are slow even after accounting for answer length."""
+        rate = report.output_tokens_per_second
+        if (
+            rate is None
+            or report.avg_latency_ms <= SLOW_AVG_LATENCY_MS
+            or rate >= MIN_PLAUSIBLE_TOKENS_PER_SECOND
+        ):
+            return []
+        return [
+            RedFlag(
+                severity="MEDIUM",
+                category="latency",
+                description=(
+                    f"Slow generation ({rate:.1f} output tokens/s, "
+                    f"{report.avg_latency_ms:.0f}ms average) suggests relay overhead or throttling"
+                ),
+                evidence=f"Measured across {report.successful_probes} successful probes",
             )
-        return flags
+        ]
 
     def _check_proxy_flags(self, report: ModelReport) -> list[RedFlag]:
         """Report proxy or relay disclosures found in model responses."""
@@ -330,14 +376,21 @@ class DeepAnalysisService:
     ) -> str:
         """Determine overall fraud verdict from red flags.
 
+        Missing evidence is not itself a fraud signal: a wrong API key or an
+        unreachable endpoint fails every probe without saying anything about the
+        model. Evidence flags therefore never raise the verdict; they only stop
+        it from being a clean one.
+
         Args:
             flags: All detected red flags.
+            reports: Per-model reports, used for their evidence quality.
 
         Returns:
             FRAUD_DETECTED, SUSPICIOUS, NO_FRAUD_SIGNALS, or INCONCLUSIVE.
         """
-        high_flags = sum(1 for f in flags if f.severity == "HIGH")
-        medium_flags = sum(1 for f in flags if f.severity == "MEDIUM")
+        signals = [f for f in flags if f.category != "evidence"]
+        high_flags = sum(1 for f in signals if f.severity == "HIGH")
+        medium_flags = sum(1 for f in signals if f.severity == "MEDIUM")
 
         if high_flags >= 2:
             return "FRAUD_DETECTED"
@@ -423,23 +476,62 @@ def _extract_knowledge_cutoffs(results: list[BenchmarkResult]) -> list[str]:
         results: Benchmark results.
 
     Returns:
-        List of mentioned cutoff dates.
+        List of mentioned cutoff dates, normalized to ``YYYY-MM``.
     """
     cutoffs: list[str] = []
     for r in results:
         if not r.response_text:
             continue
         matches = _CUTOFF_PATTERN.findall(r.response_text)
-        cutoffs.extend(m.strip().lower() for m in matches)
+        cutoffs.extend(_normalize_cutoff(m) for m in matches)
     return cutoffs
 
 
+def _normalize_cutoff(raw: str) -> str:
+    """Reduce a matched cutoff date to ``YYYY-MM``.
+
+    "April 2024", "2024-04" and "2024/04/15" all describe the same cutoff and
+    must not be reported as contradictory.
+    """
+    parts = raw.strip().lower().split()
+    if len(parts) == 2 and parts[0] in _MONTHS:
+        return f"{parts[1]}-{_MONTHS[parts[0]]:02d}"
+    year, month = re.split(r"[-/]", parts[0])[:2]
+    return f"{year}-{month}"
+
+
+def _output_tokens_per_second(results: list[BenchmarkResult]) -> float | None:
+    """Overall generation speed across successful probes.
+
+    Uses the reported completion tokens, or an estimate from the response
+    length when the endpoint reports no usage.
+
+    Returns:
+        Output tokens per second, or None when no successful probe was timed.
+    """
+    total_tokens = 0.0
+    total_seconds = 0.0
+    for r in results:
+        if r.error_message or not r.response_text or not r.latency_ms:
+            continue
+        total_tokens += r.completion_tokens or len(r.response_text) / _CHARS_PER_TOKEN
+        total_seconds += r.latency_ms / 1000
+    if total_seconds <= 0:
+        return None
+    return round(total_tokens / total_seconds, 2)
+
+
 def _extract_proxy_indicators(results: list[BenchmarkResult]) -> list[str]:
-    """Extract short, deduplicated excerpts containing proxy-related terms."""
+    """Extract short, deduplicated excerpts containing proxy-related terms.
+
+    Only identity probes are searched. They ask the model about itself, so a
+    proxy mention there is a disclosure; in other suites ("explain what an API
+    is", "compare REST and GraphQL") the same words are ordinary subject matter.
+    """
     excerpts: set[str] = set()
     for result in results:
         text = result.response_text
-        if not text:
+        if not text or result.prompt_category != "identity":
             continue
         for match in _PROXY_PATTERN.finditer(text):
             sentence_start = max(
@@ -603,6 +695,15 @@ def _names_match(requested: str, claimed: str) -> bool:
     if req_family and claim_family and req_family != claim_family:
         return False
 
+    if req_family and req_family == claim_family:
+        req_tier = _model_tier(requested, req_family)
+        claim_tier = _model_tier(claimed, req_family)
+        # A claim that names a tier must name the requested one. A GPT id with
+        # no tier word is the full-size model, so "mini"/"nano" contradicts it;
+        # a vague claim with no tier ("claude 4") is not treated as a mismatch.
+        if claim_tier and claim_tier != req_tier and (req_tier or req_family == "gpt"):
+            return False
+
     req_version = _model_version(requested)
     claim_version = _model_version(claimed)
     if req_version and claim_version:
@@ -642,6 +743,15 @@ def _model_family(name: str) -> str | None:
     for family, names in aliases.items():
         if tokens & names:
             return family
+    return None
+
+
+def _model_tier(name: str, family: str) -> str | None:
+    """Return the tier word in a model name (e.g. "opus", "mini"), if any."""
+    tokens = set(_normalize_model_name(name).split())
+    for tier in _TIER_TOKENS.get(family, ()):
+        if tier in tokens:
+            return tier
     return None
 
 
