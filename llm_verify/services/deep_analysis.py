@@ -3,6 +3,7 @@
 import logging
 import math
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from itertools import combinations
 from typing import Literal
@@ -169,9 +170,14 @@ _PROXY_DENIAL_PATTERN = re.compile(
 class DeepAnalysisService:
     """Orchestrates full deep analysis: run suites, fingerprint, detect fraud."""
 
-    def __init__(self, session: AsyncSession, max_concurrent: int = 5) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        max_concurrent: int = 5,
+        on_probe: Callable[[], None] | None = None,
+    ) -> None:
         self._session = session
-        self._runner = BenchmarkRunnerService(session, max_concurrent)
+        self._runner = BenchmarkRunnerService(session, max_concurrent, on_probe)
         self._fingerprinter = FingerprintService()
         self._result_repo = ResultRepository(session)
 

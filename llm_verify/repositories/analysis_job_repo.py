@@ -2,13 +2,14 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from llm_verify.models.analysis_job import AnalysisJob
 from llm_verify.schemas.analysis import DeepAnalysisReport
 
 INTERRUPTED = "The server stopped before this analysis finished. Start it again."
+CANCELLED = "Cancelled on request before it finished."
 
 
 class AnalysisJobRepository:
@@ -59,6 +60,18 @@ class AnalysisJobRepository:
             .where(AnalysisJob.id == job_id)
             .values(status="failed", completed_at=datetime.now(UTC), error=error)
         )
+
+    async def cancel(self, job_id: str) -> None:
+        """Record that a running analysis was stopped on request."""
+        await self._session.execute(
+            update(AnalysisJob)
+            .where(AnalysisJob.id == job_id, AnalysisJob.status == "running")
+            .values(status="cancelled", completed_at=datetime.now(UTC), error=CANCELLED)
+        )
+
+    async def delete(self, job_id: str) -> None:
+        """Remove an analysis and its saved report."""
+        await self._session.execute(delete(AnalysisJob).where(AnalysisJob.id == job_id))
 
     async def fail_unfinished(self) -> int:
         """Mark analyses left running by a previous server process as failed.

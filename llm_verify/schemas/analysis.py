@@ -258,16 +258,30 @@ class DeepAnalysisReport(BaseModel):
     summary: str = Field(default="", description="Human-readable summary")
 
 
+class AnalysisProgress(BaseModel):
+    """How far a running analysis has got."""
+
+    completed_requests: int
+    total_requests: int
+
+
 class AnalysisJobResponse(BaseModel):
-    """A deep analysis that is running, finished, or failed."""
+    """A deep analysis that is running, finished, failed, or cancelled."""
 
     id: str
     name: str
-    status: Literal["running", "completed", "failed"]
+    status: Literal["running", "completed", "failed", "cancelled"]
     created_at: datetime
     completed_at: datetime | None = None
     verdict: str | None = Field(default=None, description="Set once the analysis has completed")
-    error: str | None = Field(default=None, description="Why a failed analysis has no report")
+    error: str | None = Field(
+        default=None,
+        description="Why a failed or cancelled analysis has no report",
+    )
+    progress: AnalysisProgress | None = Field(
+        default=None,
+        description="Requests answered so far; only while the analysis is running",
+    )
     report: DeepAnalysisReport | None = Field(
         default=None,
         description="The full report; only on a completed analysis fetched by ID",

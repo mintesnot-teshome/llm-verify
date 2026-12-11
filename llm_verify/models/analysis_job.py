@@ -26,7 +26,7 @@ class AnalysisJob(Base):
     status: Mapped[str] = mapped_column(
         String(20),
         default="running",
-        doc="running | completed | failed",
+        doc="running | completed | failed | cancelled",
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime,

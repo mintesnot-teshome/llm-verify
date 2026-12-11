@@ -129,7 +129,7 @@ async def test_running_analyses_are_capped(db_session, jobs, canned_adapter) -> 
         await release.wait()
 
     placeholders = [asyncio.create_task(hang()) for _ in range(MAX_RUNNING_JOBS)]
-    jobs._tasks.update(placeholders)
+    jobs._tasks.update({f"placeholder-{i}": task for i, task in enumerate(placeholders)})
     try:
         with pytest.raises(HTTPException) as exc_info:
             await start_deep_analysis(_request(), jobs=jobs)
@@ -200,3 +200,17 @@ async def test_work_left_running_by_a_stopped_server_is_failed(
     assert job.error == INTERRUPTED
     assert run.status == "failed"
     assert done.status == "completed"
+
+
+async def test_job_cancelled_before_it_starts_is_still_marked(
+    db_session, jobs, canned_adapter
+) -> None:
+    started = await start_deep_analysis(_request(), jobs=jobs)
+
+    assert await jobs.cancel(started.id) is True
+    cancelled = await get_deep_analysis(started.id, session=db_session)
+
+    assert cancelled.status == "cancelled"
+    assert cancelled.report is None
+    assert await jobs.cancel(started.id) is False
+    canned_adapter.return_value.complete.assert_not_called()
