@@ -74,6 +74,9 @@ Useful options: `--model` (repeat for several models on one endpoint), `--protoc
 for endpoints that speak the Anthropic format, `--stream`, `--samples 3`, `--temperature 0`,
 `--suite identity`, `--json`, and `--output report.json`. Run `llm-verify check --help` for all of them.
 
+Add `--dry-run` to see how many requests a check would send, and roughly how many input tokens,
+without sending anything.
+
 The host you pass to `--base-url` is trusted for that run, the same as listing it in `ALLOWED_API_HOSTS`.
 Without `--base-url`, the `SUSPECT_API_BASE_URL` and `SUSPECT_API_KEY` from `.env` are used.
 
@@ -125,6 +128,7 @@ The same two operations exist on the API as `POST /api/v1/references/export` and
 | POST   | `/api/v1/results/compare`          | Compare two runs (fraud detection)        |
 | GET    | `/api/v1/results/{id}/fingerprint` | Generate behavioral fingerprint           |
 | POST   | `/api/v1/analysis/deep`            | **Run deep analysis — full fraud report** |
+| POST   | `/api/v1/analysis/deep/plan`       | Count the requests an analysis would send |
 | POST   | `/api/v1/analysis/deep/jobs`       | Start a deep analysis in the background   |
 | GET    | `/api/v1/analysis/deep/jobs`       | List running and saved analyses           |
 | GET    | `/api/v1/analysis/deep/jobs/{id}`  | Get one analysis and its report           |
@@ -368,6 +372,25 @@ Three optional request fields make a run more informative. They work on both
 
 `samples` multiplies the cost of a run: 3 samples of all three suites is 108 requests per model.
 A streamed run and a non-streamed run can still be compared; only the speed note needs both streamed.
+
+### Retries, Timeouts and Cost
+
+| Setting (`.env`)        | Default | What it does |
+| ----------------------- | ------- | ------------ |
+| `BENCHMARK_MAX_RETRIES` | `2`     | A rate limit (429), a temporary server error (5xx) or a failed connection is sent again this many times, waiting 1s, 2s, 4s or as long as the endpoint's `Retry-After` header asks (at most 30s). Read timeouts and errors such as 401 are not retried. |
+| `BENCHMARK_TIMEOUT`     | `120`   | Seconds to wait for one answer. A host that does not answer at all fails after 10 seconds. |
+| `MAX_CONCURRENT_CALLS`  | `5`     | Requests in flight at once, for every kind of run. |
+
+A retried probe counts once, with the latency of the request that was answered. A probe still
+failing after its retries counts as an error, so an endpoint cannot hide failures behind them.
+
+Before a paid run, `POST /api/v1/analysis/deep/plan` takes the same body as
+`POST /api/v1/analysis/deep` and returns the number of requests and a rough input-token
+estimate without sending anything. After a run, each model report carries
+`input_tokens_used` and `output_tokens_used`, as reported by the endpoint.
+
+A request may name at most 10 models, and an unknown name in `suites` is rejected rather
+than skipped.
 
 ### Verdict Logic
 

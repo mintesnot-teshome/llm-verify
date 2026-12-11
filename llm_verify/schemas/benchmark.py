@@ -25,6 +25,8 @@ class BenchmarkRunStatus(StrEnum):
 
 # Each extra sample multiplies the cost of a run, so repeats are capped.
 MAX_SAMPLES = 5
+# Every model multiplies the cost again, so one request names only so many.
+MAX_MODELS_PER_REQUEST = 10
 
 
 class BenchmarkRunCreate(BaseModel):
@@ -39,6 +41,7 @@ class BenchmarkRunCreate(BaseModel):
     model_configs: list["ModelConfig"] = Field(
         ...,
         min_length=1,
+        max_length=MAX_MODELS_PER_REQUEST,
         description="List of model endpoints to benchmark",
     )
     samples: int = Field(

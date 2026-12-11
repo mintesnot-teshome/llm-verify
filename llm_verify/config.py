@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,8 +31,11 @@ class Settings(BaseSettings):
     api_requests_per_minute: int = 60
     allowed_api_hosts: str = ""
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
-    benchmark_timeout: int = 30
-    max_concurrent_calls: int = 5
+    # Seconds to wait for one answer; long answers from large models are slow.
+    benchmark_timeout: int = Field(default=120, ge=1, le=600)
+    # Times a rate-limited or temporarily failing request is sent again.
+    benchmark_max_retries: int = Field(default=2, ge=0, le=5)
+    max_concurrent_calls: int = Field(default=5, ge=1, le=50)
 
     @property
     def db_path(self) -> Path:

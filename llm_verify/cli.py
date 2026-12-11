@@ -22,6 +22,10 @@ examples:
   llm-verify check --base-url https://api.reseller.example/v1 \\
       --model claude-opus-4-20250514 --api-key-env RESELLER_KEY --reference opus.json
 
+  # See how many requests a check would send, without sending any
+  llm-verify check --base-url https://api.reseller.example/v1 \\
+      --model claude-opus-4-20250514 --api-key-env RESELLER_KEY --dry-run
+
 exit codes:
   0  no fraud signals (and the reference, if given, matched)
   1  fraud signals found, or the reference did not match
@@ -108,6 +112,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Note stored in a saved reference saying where its answers came from",
     )
+    check.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show how many requests the check would send, then stop without sending any",
+    )
     check.add_argument("--output", type=Path, metavar="FILE", help="Write the report as JSON")
     check.add_argument("--json", action="store_true", help="Print JSON instead of text")
     return parser
@@ -141,7 +150,9 @@ async def _check(args: argparse.Namespace) -> int:
         EXIT_COULD_NOT_RUN,
         CheckError,
         CheckOptions,
+        plan_check,
         render_json,
+        render_plan,
         render_text,
         run_check,
     )
@@ -161,6 +172,15 @@ async def _check(args: argparse.Namespace) -> int:
         save_reference_path=args.save_reference,
         source=args.source,
     )
+
+    if args.dry_run:
+        try:
+            plan = plan_check(options)
+        except CheckError as exc:
+            print(f"llm-verify: {exc}", file=sys.stderr)
+            return EXIT_COULD_NOT_RUN
+        _print(plan.model_dump_json(indent=2) if args.json else render_plan(plan))
+        return 0
 
     await init_db()
     async with async_session_factory() as session:

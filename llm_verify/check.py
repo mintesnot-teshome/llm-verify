@@ -13,11 +13,17 @@ from llm_verify.adapters.factory import create_adapter
 from llm_verify.config import get_settings
 from llm_verify.models.result import BenchmarkResult
 from llm_verify.repositories.result_repo import ResultRepository
-from llm_verify.schemas.analysis import DeepAnalysisReport, DeepAnalysisRequest, ModelReport
+from llm_verify.schemas.analysis import (
+    AnalysisPlan,
+    DeepAnalysisReport,
+    DeepAnalysisRequest,
+    ModelReport,
+)
 from llm_verify.schemas.reference import Reference, ReferenceComparison
 from llm_verify.schemas.result import ModelConfig
 from llm_verify.services.deep_analysis import DeepAnalysisService
 from llm_verify.services.model_comparator import ModelComparatorService
+from llm_verify.services.plan import plan_analysis
 from llm_verify.services.reference import (
     ReferenceFileError,
     build_reference,
@@ -124,6 +130,37 @@ async def run_check(options: CheckOptions, session: AsyncSession) -> CheckResult
         notes=notes,
     )
 
+
+def plan_check(options: CheckOptions) -> AnalysisPlan:
+    """Work out what a check would send, without sending anything.
+
+    Raises:
+        CheckError: The options are unusable (bad URL, missing key, unknown suite).
+    """
+    request = _build_request(options)
+    _check_endpoints(request)
+    return plan_analysis(request, get_settings().benchmark_max_retries)
+
+
+def render_plan(plan: AnalysisPlan) -> str:
+    """Format a dry run for the terminal."""
+    suites = ", ".join(f"{suite.suite} {suite.prompts}" for suite in plan.suites)
+    prompts = sum(suite.prompts for suite in plan.suites)
+    lines = [
+        "Dry run: nothing was sent.",
+        "",
+        f"Models: {', '.join(plan.models)}",
+        f"Prompts per model: {prompts} ({suites}), each sent {plan.samples} time(s)",
+        f"Requests: {plan.total_requests:,}",
+    ]
+    if plan.max_retries:
+        lines.append(
+            f"  up to {plan.max_total_requests:,} if every request fails and is "
+            f"retried {plan.max_retries} time(s)"
+        )
+    lines.append(f"Input tokens: roughly {plan.estimated_input_tokens:,}")
+    lines.append("Output tokens depend on the model and are usually the larger part of the cost.")
+    return "\n".join(lines)
 
 def _reference_to_save(
     report: ModelReport,

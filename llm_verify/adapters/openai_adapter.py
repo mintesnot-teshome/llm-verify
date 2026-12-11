@@ -2,7 +2,12 @@
 
 from typing import Any
 
-from llm_verify.adapters.base import CompletionResponse, ModelAdapter, text_field
+from llm_verify.adapters.base import (
+    DEFAULT_TIMEOUT_SECONDS,
+    CompletionResponse,
+    ModelAdapter,
+    text_field,
+)
 
 
 class OpenAIAdapter(ModelAdapter):
@@ -15,11 +20,12 @@ class OpenAIAdapter(ModelAdapter):
         model_name: str = "gpt-4o",
         api_key: str = "",
         api_base_url: str = "",
-        timeout: int = 30,
+        timeout: int = DEFAULT_TIMEOUT_SECONDS,
         temperature: float | None = None,
+        max_retries: int = 0,
     ) -> None:
         base = api_base_url or self.DEFAULT_BASE_URL
-        super().__init__(model_name, api_key, base, timeout, temperature)
+        super().__init__(model_name, api_key, base, timeout, temperature, max_retries)
 
     def _build_headers(self) -> dict[str, str]:
         """Build OpenAI-style Bearer token headers."""

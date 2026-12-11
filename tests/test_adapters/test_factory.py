@@ -99,3 +99,15 @@ def test_anthropic_response_without_usage_has_no_total():
     response = _parse_anthropic_response({"content": []}, latency_ms=5.0)
 
     assert response.total_tokens is None
+
+
+def test_factory_passes_retry_and_timeout_settings(monkeypatch):
+    settings = Settings(benchmark_max_retries=4, benchmark_timeout=45)
+    monkeypatch.setattr(factory, "get_settings", lambda: settings)
+
+    adapter = factory.create_adapter(
+        ModelConfig(model_name="gpt-4o", provider="openai", api_key="test-key")
+    )
+
+    assert adapter.max_retries == 4
+    assert adapter.timeout == 45

@@ -3,9 +3,9 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from llm_verify.schemas.benchmark import MAX_SAMPLES
+from llm_verify.schemas.benchmark import MAX_MODELS_PER_REQUEST, MAX_SAMPLES, PromptSuite
 from llm_verify.schemas.result import ModelConfig
 
 
@@ -21,10 +21,12 @@ class DeepAnalysisRequest(BaseModel):
     model_configs: list[ModelConfig] = Field(
         ...,
         min_length=1,
+        max_length=MAX_MODELS_PER_REQUEST,
         description="List of suspect model endpoints to analyze",
     )
     suites: list[str] = Field(
         default=["identity", "capability", "fingerprint"],
+        min_length=1,
         description="Which prompt suites to run (default: all three)",
     )
     samples: int = Field(
@@ -41,6 +43,47 @@ class DeepAnalysisRequest(BaseModel):
         description="Ask for streamed replies so the time to the first token is measured",
     )
 
+    @field_validator("suites")
+    @classmethod
+    def _known_suites_once(cls, suites: list[str]) -> list[str]:
+        """Reject misspelled suites instead of skipping them, and drop repeats."""
+        known = [suite.value for suite in PromptSuite]
+        unknown = [name for name in suites if name not in known]
+        if unknown:
+            msg = f"Unknown suite: {', '.join(unknown)}. Choose from: {', '.join(known)}."
+            raise ValueError(msg)
+        # Naming a suite twice would send, and bill, its prompts twice.
+        return list(dict.fromkeys(suites))
+
+
+class SuitePlan(BaseModel):
+    """One prompt suite an analysis would run."""
+
+    suite: str
+    prompts: int
+
+
+class AnalysisPlan(BaseModel):
+    """What an analysis would send, worked out without sending anything."""
+
+    models: list[str]
+    suites: list[SuitePlan]
+    samples: int
+    requests_per_model: int
+    total_requests: int
+    max_retries: int = Field(
+        default=0,
+        description="Times a rate-limited or temporarily failing request is sent again",
+    )
+    max_total_requests: int = Field(
+        description="Requests sent in the worst case, when every one is retried to the limit",
+    )
+    estimated_input_tokens: int = Field(
+        description=(
+            "Rough input-token total at 4 characters per token. Output tokens depend on "
+            "the model and are usually the larger part of the cost."
+        ),
+    )
 
 class RedFlag(BaseModel):
     """A single red flag detected during analysis."""
@@ -121,6 +164,14 @@ class ModelReport(BaseModel):
     error_rate: float = 0.0
     timeout_rate: float = 0.0
     evidence_quality: Literal["SUFFICIENT", "DEGRADED", "INSUFFICIENT"] = "INSUFFICIENT"
+    input_tokens_used: int = Field(
+        default=0,
+        description="Input tokens the endpoint reported across all probes of this model",
+    )
+    output_tokens_used: int = Field(
+        default=0,
+        description="Output tokens the endpoint reported across all probes of this model",
+    )
     output_tokens_per_second: float | None = Field(
         default=None,
         description="Generation speed across successful probes; None when none were timed",

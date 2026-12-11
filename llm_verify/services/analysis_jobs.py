@@ -5,6 +5,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from llm_verify.config import get_settings
 from llm_verify.database import async_session_factory
 from llm_verify.models.analysis_job import AnalysisJob
 from llm_verify.repositories.analysis_job_repo import AnalysisJobRepository
@@ -93,7 +94,7 @@ async def save_report(session: AsyncSession, report: DeepAnalysisReport) -> Deep
     return report
 
 
-_service = AnalysisJobService(async_session_factory)
+_service = AnalysisJobService(async_session_factory, get_settings().max_concurrent_calls)
 
 
 def get_job_service() -> AnalysisJobService:
