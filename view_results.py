@@ -1,19 +1,25 @@
-"""Quick script to view benchmark results."""
+"""Quick script to view benchmark results.
 
-import httpx
-import json
+Usage: python view_results.py <run-id>
+"""
+
 import sys
 
-RUN_ID = sys.argv[1] if len(sys.argv) > 1 else "5f633956-040d-40e6-bd17-3b47be57f9a8"
-BASE = "http://127.0.0.1:8001"
+from _script_client import make_client
 
-r = httpx.get(f"{BASE}/api/v1/results/{RUN_ID}")
-results = r.json()
+if len(sys.argv) < 2:
+    sys.exit("Usage: python view_results.py <run-id>")
+RUN_ID = sys.argv[1]
+
+with make_client() as api:
+    r = api.get(f"/api/v1/results/{RUN_ID}")
+    r.raise_for_status()
+    results = r.json()
 
 for i, res in enumerate(results, 1):
     sep = "=" * 80
     prompt = res["prompt_text"][:120]
-    response = res["response_text"][:600]
+    response = (res["response_text"] or "")[:600]
     latency = res["latency_ms"] or 0
     in_tok = res["prompt_tokens"]
     out_tok = res["completion_tokens"]

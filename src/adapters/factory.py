@@ -1,10 +1,12 @@
 """Factory for creating model adapters from configuration."""
 
+from urllib.parse import urlsplit
+
 from src.adapters.anthropic_adapter import AnthropicAdapter
 from src.adapters.base import ModelAdapter
 from src.adapters.generic_adapter import GenericAdapter
 from src.adapters.openai_adapter import OpenAIAdapter
-from src.config import get_settings
+from src.config import Settings, get_settings
 from src.schemas.result import ModelConfig
 from src.security import validate_outbound_api_url
 
@@ -22,6 +24,12 @@ _DEFAULT_PROTOCOL: dict[str, str] = {
     "generic": "openai",
 }
 
+# The only host each official provider's environment key may be sent to.
+_OFFICIAL_KEY_HOSTS: dict[str, str] = {
+    "openai": "api.openai.com",
+    "anthropic": "api.anthropic.com",
+}
+
 
 def create_adapter(config: ModelConfig, timeout: int | None = None) -> ModelAdapter:
     """Create a model adapter from a ModelConfig schema.
@@ -34,7 +42,8 @@ def create_adapter(config: ModelConfig, timeout: int | None = None) -> ModelAdap
         An initialized ModelAdapter ready to use.
 
     Raises:
-        ValueError: If the provider is not recognized.
+        ValueError: If the provider is not recognized, the URL is not trusted,
+            or an environment API key would be sent to a host it does not belong to.
     """
     protocol = config.protocol or _DEFAULT_PROTOCOL.get(config.provider, "openai")
     adapter_cls = _ADAPTER_MAP.get(protocol)
@@ -43,10 +52,11 @@ def create_adapter(config: ModelConfig, timeout: int | None = None) -> ModelAdap
         raise ValueError(msg)
 
     settings = get_settings()
-    api_key = _resolve_api_key(config, settings)
     api_base_url = _resolve_base_url(config, settings)
     if api_base_url:
         validate_outbound_api_url(api_base_url, settings)
+    effective_url = api_base_url or getattr(adapter_cls, "DEFAULT_BASE_URL", "")
+    api_key = _resolve_api_key(config, settings, effective_url)
     effective_timeout = timeout or settings.benchmark_timeout
 
     return adapter_cls(
@@ -57,25 +67,59 @@ def create_adapter(config: ModelConfig, timeout: int | None = None) -> ModelAdap
     )
 
 
-def _resolve_api_key(config: ModelConfig, settings: object) -> str:
-    """Resolve the API key from config or fall back to environment settings."""
+def _resolve_api_key(config: ModelConfig, settings: Settings, effective_url: str) -> str:
+    """Resolve the API key from config or fall back to environment settings.
+
+    A key from the environment is only used when the request is going to the
+    host that key belongs to. Otherwise a caller could point an "openai" or
+    "anthropic" config at another allowed host (such as the suspect reseller)
+    and have the operator's real provider key sent there.
+    """
     if config.api_key:
         return config.api_key
 
-    key_map: dict[str, str] = {
-        "openai": getattr(settings, "openai_api_key", ""),
-        "anthropic": getattr(settings, "anthropic_api_key", ""),
-        "suspect": getattr(settings, "suspect_api_key", ""),
-        "generic": "",
-    }
-    return key_map.get(config.provider, "")
+    if config.provider == "generic":
+        return ""
+
+    if config.provider == "suspect":
+        env_key = settings.suspect_api_key
+        expected_host = _host(settings.suspect_api_base_url)
+        env_name = "SUSPECT_API_KEY"
+    else:
+        env_key = settings.openai_api_key if config.provider == "openai" else settings.anthropic_api_key
+        expected_host = _OFFICIAL_KEY_HOSTS.get(config.provider)
+        env_name = f"{config.provider.upper()}_API_KEY"
+
+    if not env_key:
+        return ""
+
+    target_host = _host(effective_url)
+    if expected_host is None or target_host != expected_host:
+        msg = (
+            f"Refusing to send {env_name} to {target_host or 'an unknown host'!r}; "
+            f"it is only used for {expected_host or 'its configured host'!r}. "
+            "Pass api_key explicitly in the model config to use a different key."
+        )
+        raise ValueError(msg)
+    return env_key
 
 
-def _resolve_base_url(config: ModelConfig, settings: object) -> str:
+def _resolve_base_url(config: ModelConfig, settings: Settings) -> str:
     """Resolve the base URL from config or fall back to environment settings."""
     if config.api_base_url:
         return config.api_base_url
 
     if config.provider == "suspect":
-        return getattr(settings, "suspect_api_base_url", "")
+        return settings.suspect_api_base_url
     return ""
+
+
+def _host(url: str) -> str | None:
+    """Return the normalized hostname of a URL, or None if it has none."""
+    if not url:
+        return None
+    try:
+        hostname = urlsplit(url).hostname
+    except ValueError:
+        return None
+    return hostname.lower().rstrip(".") if hostname else None
