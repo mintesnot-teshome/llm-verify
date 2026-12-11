@@ -59,10 +59,9 @@ Everything since the first working version (0.1.0, which was never tagged).
 
 - Claude comparisons could never return `MATCH`, because the Anthropic adapter reported no
   token total.
-- A cheaper tier answering for the requested one (Sonnet for Opus, `gpt-4o-mini` for `gpt-4o`)
-  was not treated as an identity mismatch.
+- A cheaper tier answering for the requested one was not treated as an identity mismatch.
 - Failed probes, for example from a wrong API key, were read as fraud.
-- Dates in model IDs (`claude-opus-4-20250514`) were read as version numbers.
+- Dates in model IDs (a suffix such as `-20250514`) were read as version numbers.
 - Timeouts were stored with an empty message, so the timeout rate was always zero.
 - An endpoint that refused streaming had every probe sent twice.
 - `POST /api/v1/analysis/deep` and background jobs ignored `MAX_CONCURRENT_CALLS`.
@@ -71,6 +70,6 @@ Everything since the first working version (0.1.0, which was never tagged).
 
 ### Known limits
 
-- Telling tiers of one family apart (Opus, Sonnet, Haiku) is still the weakest part.
+- Telling the tiers of one model family apart is still the weakest part.
 - Thresholds and weights are reasoned defaults; they have not been calibrated on real runs.
 - Background jobs run inside one server process.

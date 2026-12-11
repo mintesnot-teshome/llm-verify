@@ -12,19 +12,19 @@ _CHECK_EPILOG = """\
 examples:
   # Check a reseller that speaks the OpenAI format; key read from $RESELLER_KEY
   llm-verify check --base-url https://api.reseller.example/v1 \\
-      --model claude-opus-4-20250514 --api-key-env RESELLER_KEY
+      --model flagship-model --api-key-env RESELLER_KEY
 
   # Record a reference from the official API (uses ANTHROPIC_API_KEY)
-  llm-verify check --provider anthropic --model claude-opus-4-20250514 \\
-      --save-reference opus.json
+  llm-verify check --provider anthropic --model flagship-model \\
+      --save-reference reference.json
 
   # Check the reseller against that reference
   llm-verify check --base-url https://api.reseller.example/v1 \\
-      --model claude-opus-4-20250514 --api-key-env RESELLER_KEY --reference opus.json
+      --model flagship-model --api-key-env RESELLER_KEY --reference reference.json
 
   # See how many requests a check would send, without sending any
   llm-verify check --base-url https://api.reseller.example/v1 \\
-      --model claude-opus-4-20250514 --api-key-env RESELLER_KEY --dry-run
+      --model flagship-model --api-key-env RESELLER_KEY --dry-run
 
 exit codes:
   0  no fraud signals (and the reference, if given, matched)

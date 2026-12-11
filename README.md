@@ -9,7 +9,7 @@ probe prompts to an endpoint and looks for signs that a different model is answe
 model says it is, what the API itself reports, how requests are billed, and how the answers
 compare with a trusted reference.
 
-Some API resellers sell access to a premium model and answer with a cheaper one, sometimes
+Some API resellers sell access to a flagship model and answer with a cheaper one, sometimes
 behind a system prompt like _"You are Claude, made by Anthropic."_ This tool is for finding the
 evidence of that.
 
@@ -48,12 +48,15 @@ export RESELLER_KEY=...          # Windows PowerShell: $env:RESELLER_KEY = "..."
 
 # See what the check would send, without sending anything
 llm-verify check --base-url https://api.reseller.example/v1 \
-    --model claude-opus-4-20250514 --api-key-env RESELLER_KEY --dry-run
+    --model flagship-model --api-key-env RESELLER_KEY --dry-run
 
 # Run it
 llm-verify check --base-url https://api.reseller.example/v1 \
-    --model claude-opus-4-20250514 --api-key-env RESELLER_KEY
+    --model flagship-model --api-key-env RESELLER_KEY
 ```
+
+In every example, `flagship-model` stands for the model you are checking. Use the model ID
+exactly as the endpoint lists it.
 
 A full check sends **36 requests per model** (10 identity, 14 capability and 12 fingerprint
 prompts), which the endpoint bills as usual. It prints a report like this one (the numbers here
@@ -65,18 +68,18 @@ Deep Analysis — Verdict: SUSPICIOUS
 Models analyzed: 1
 Red flags detected: 1
 
-• claude-opus-4-20250514 (generic)
+• flagship-model (generic)
   Probes: 36, Errors: 0
   Evidence quality: SUFFICIENT
   Avg latency: 3120ms
   Tokens used: 1,900 in, 11,400 out
   Graded answers correct: 7/8
-  API-reported model: claude-opus-4-20250514
-  Identity claims: claude sonnet 4
+  API-reported model: flagship-model
+  Identity claims: cheaper-model
   Knowledge cutoffs: 2025-03
 
 Red Flags:
-  [HIGH] identity: Model self-identifies differently than requested name 'claude-opus-4-20250514'
+  [HIGH] identity: Model self-identifies differently than requested name 'flagship-model'
 ```
 
 Useful options (run `llm-verify check --help` for all of them):
@@ -122,7 +125,7 @@ about itself. For a stronger result, compare against a reference from the offici
 
 | Category | Severity | What it detects |
 | -------- | -------- | --------------- |
-| `identity` | HIGH | The model names a different family, version or tier than requested (Sonnet for Opus), or a different maker ("made by OpenAI" for a Claude model) |
+| `identity` | HIGH | The model names a different family, version or tier than requested (a cheaper tier for the one you asked for), or a different maker than the one that builds the requested model |
 | `reported_model` | HIGH | The API's own `model` response field names a different model than requested |
 | `similarity` | HIGH | Two model names gave 3 or more long answers that are word-for-word identical. Needs `temperature` 0 to be effective. Similar writing style alone is a LOW note |
 | `consistency` | MEDIUM | Stated knowledge cutoffs more than 6 months apart. Models hedge about their cutoff, so closer answers are normal |
@@ -158,12 +161,12 @@ endpoint against it without needing the official key again:
 
 ```bash
 # 1. Record a reference from the official API (uses ANTHROPIC_API_KEY from .env)
-llm-verify check --provider anthropic --model claude-opus-4-20250514 \
-    --save-reference opus.json --source "official Anthropic API"
+llm-verify check --provider anthropic --model flagship-model \
+    --save-reference reference.json --source "official Anthropic API"
 
 # 2. Check a reseller against it
 llm-verify check --base-url https://api.reseller.example/v1 \
-    --model claude-opus-4-20250514 --api-key-env RESELLER_KEY --reference opus.json
+    --model flagship-model --api-key-env RESELLER_KEY --reference reference.json
 ```
 
 - A reference holds prompts, answers, token counts and timings. It holds no API key, base URL,
@@ -205,8 +208,8 @@ count every time, so the comparison reports one of three findings:
 A fixed offset or varying differences rule out `MATCH`. So does missing token data: style,
 length and speed alone give `INCONCLUSIVE` at best.
 
-**A match does not prove the tier.** Models of one family (Opus, Sonnet, Haiku) share a
-tokenizer, so a cheaper tier can match a reference of a more expensive one.
+**A match does not prove the tier.** The tiers of one model family share a tokenizer, so a
+cheaper tier can match a reference of a more expensive one.
 
 ## Options that sharpen a run
 
@@ -266,8 +269,8 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep \
   -d '{
     "name": "Investigate a reseller",
     "model_configs": [
-      {"model_name": "claude-opus-4-20250514", "provider": "suspect", "temperature": 0},
-      {"model_name": "claude-sonnet-4-20250514", "provider": "suspect", "temperature": 0}
+      {"model_name": "flagship-model", "provider": "suspect", "temperature": 0},
+      {"model_name": "standard-model", "provider": "suspect", "temperature": 0}
     ]
   }'
 ```
@@ -297,13 +300,13 @@ The response looks like this, shortened:
     {
       "severity": "HIGH",
       "category": "identity",
-      "description": "Model self-identifies differently than requested name 'claude-opus-4-20250514'",
-      "evidence": "Claims: claude sonnet 4"
+      "description": "Model self-identifies differently than requested name 'flagship-model'",
+      "evidence": "Claims: cheaper-model"
     },
     {
       "severity": "HIGH",
       "category": "similarity",
-      "description": "Models 'claude-opus-4-20250514' and 'claude-sonnet-4-20250514' appear to be the SAME underlying model",
+      "description": "Models 'flagship-model' and 'standard-model' appear to be the SAME underlying model",
       "evidence": "5 of 9 long answers were word-for-word identical"
     }
   ],
@@ -326,7 +329,7 @@ take minutes. To get an answer at once, start it as a job:
 # Start: returns 202 with {"id": "...", "status": "running", ...}
 curl -X POST http://localhost:8000/api/v1/analysis/deep/jobs \
   -H "Authorization: Bearer $API_ACCESS_KEY" -H "Content-Type: application/json" \
-  -d '{"model_configs": [{"model_name": "claude-opus-4-20250514", "provider": "suspect"}]}'
+  -d '{"model_configs": [{"model_name": "flagship-model", "provider": "suspect"}]}'
 
 # Poll. While it runs, "progress" shows {"completed_requests": 12, "total_requests": 36}.
 # It ends as "completed" (with the full report), "failed" (with the reason) or "cancelled".
@@ -364,13 +367,13 @@ compare the two runs:
 curl -X POST http://localhost:8000/api/v1/benchmarks/ \
   -H "Authorization: Bearer $API_ACCESS_KEY" -H "Content-Type: application/json" \
   -d '{"name": "Baseline", "prompt_suite": "capability",
-       "model_configs": [{"model_name": "claude-opus-4-20250514", "provider": "anthropic"}]}'
+       "model_configs": [{"model_name": "flagship-model", "provider": "anthropic"}]}'
 
 # 2. The same suite against the suspect; note its "id" too
 curl -X POST http://localhost:8000/api/v1/benchmarks/ \
   -H "Authorization: Bearer $API_ACCESS_KEY" -H "Content-Type: application/json" \
   -d '{"name": "Suspect", "prompt_suite": "capability",
-       "model_configs": [{"model_name": "claude-opus-4-20250514", "provider": "suspect"}]}'
+       "model_configs": [{"model_name": "flagship-model", "provider": "suspect"}]}'
 
 # 3. Compare
 curl -X POST http://localhost:8000/api/v1/results/compare \
@@ -410,9 +413,9 @@ It stores every prompt and answer, but no API keys.
 
 ## Limitations
 
-- **Tiers are the weakest part.** Telling Opus from Sonnet from Haiku is the most common fraud
-  case and the hardest to detect: one family shares a tokenizer, and the graded probes have not
-  been shown to separate tiers.
+- **Tiers are the weakest part.** Telling the tiers of one model family apart is the most
+  common fraud case and the hardest to detect: one family shares a tokenizer, and the graded
+  probes have not been shown to separate tiers.
 - **Thresholds are not calibrated.** Every weight and cut-off is a reasoned default that has
   not been tuned on real runs. Treat a score near a threshold as a prompt to read the details.
 - **Self-reports can be imitated.** What a model says about itself, and the `model` field of
