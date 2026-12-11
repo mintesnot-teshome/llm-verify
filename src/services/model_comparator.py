@@ -8,11 +8,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.models.result import BenchmarkResult
 from src.repositories.result_repo import ResultRepository
 from src.schemas.result import ComparisonRequest, ComparisonScore
+from src.services.fingerprint import FingerprintService, fingerprint_similarity
+from src.services.grading import grade
 
 logger = logging.getLogger(__name__)
 
 MIN_COMPARISON_RESULTS = 8
 MIN_COMPARISON_SUCCESS_RATE = 0.80
+# Dimensions that need paired data are left out below these counts rather
+# than scored on too little evidence.
+MIN_TOKEN_PAIRS = 5
+MIN_GRADED_PAIRS = 3
+# Input-token differences within this many tokens of each other count as one
+# fixed offset (same tokenizer, extra text) rather than different tokenizers.
+TOKEN_OFFSET_TOLERANCE = 2
 
 
 class ModelComparatorService:
@@ -61,8 +70,17 @@ class ModelComparatorService:
             return self._inconclusive(request, reason)
 
         dimensions = self._compute_dimensions(baseline, suspect)
+        notes: list[str] = []
+        token_profile = _input_token_profile(baseline, suspect)
+        if token_profile is not None:
+            dimensions["input_tokens"], token_note = token_profile
+            notes.append(token_note)
         overall = self._compute_overall(dimensions)
         verdict = self._determine_verdict(overall)
+        if verdict == "MATCH" and dimensions.get("input_tokens", 1.0) < 1.0:
+            # Everything else lines up, but the suspect's requests are not
+            # tokenized like the baseline's. That is not a clean match.
+            verdict = "INCONCLUSIVE"
 
         return ComparisonScore(
             baseline_run_id=request.baseline_run_id,
@@ -70,7 +88,7 @@ class ModelComparatorService:
             overall_similarity=round(overall, 4),
             dimensions=dimensions,
             verdict=verdict,
-            details=self._build_details(dimensions, verdict),
+            details=self._build_details(dimensions, verdict, notes),
         )
 
     async def _load_scoped_results(
@@ -110,27 +128,24 @@ class ModelComparatorService:
 
         Returns:
             Dictionary mapping dimension names to similarity scores (0.0-1.0).
+            ``graded_answers`` is present only when both runs answered enough
+            probes that have one correct answer.
         """
-        return {
-            "prompt_coverage": self._compare_prompt_coverage(baseline, suspect),
+        fingerprinter = FingerprintService()
+        dimensions = {
+            "style": fingerprint_similarity(
+                fingerprinter.generate_fingerprint(baseline),
+                fingerprinter.generate_fingerprint(suspect),
+            ),
             "latency": self._compare_latency(baseline, suspect),
             "response_length": self._compare_response_length(baseline, suspect),
             "token_usage": self._compare_token_usage(baseline, suspect),
             "error_rate": self._compare_error_rates(baseline, suspect),
         }
-
-    def _compare_prompt_coverage(
-        self,
-        baseline: list[BenchmarkResult],
-        suspect: list[BenchmarkResult],
-    ) -> float:
-        """Ensure both runs contain the same probe set."""
-        baseline_prompts = {result.prompt_text for result in baseline}
-        suspect_prompts = {result.prompt_text for result in suspect}
-        union = baseline_prompts | suspect_prompts
-        if not union:
-            return 0.0
-        return len(baseline_prompts & suspect_prompts) / len(union)
+        graded = _graded_agreement(baseline, suspect)
+        if graded is not None:
+            dimensions["graded_answers"] = graded
+        return dimensions
 
     def _compare_latency(
         self,
@@ -238,12 +253,17 @@ class ModelComparatorService:
         Returns:
             Overall similarity (0.0-1.0).
         """
+        # Content signals (how it writes, whether it is right, how its text is
+        # tokenized) outweigh operational ones, which depend on network and load.
+        # Only the dimensions present are weighed, so the total renormalizes.
         weights = {
-            "prompt_coverage": 0.25,
-            "latency": 0.10,
-            "response_length": 0.25,
-            "token_usage": 0.20,
-            "error_rate": 0.20,
+            "style": 0.20,
+            "graded_answers": 0.20,
+            "input_tokens": 0.20,
+            "response_length": 0.15,
+            "token_usage": 0.10,
+            "error_rate": 0.10,
+            "latency": 0.05,
         }
         total_weight = sum(weights.get(key, 0.0) for key in dimensions)
         if total_weight == 0:
@@ -267,12 +287,18 @@ class ModelComparatorService:
             return "MISMATCH"
         return "INCONCLUSIVE"
 
-    def _build_details(self, dimensions: dict[str, float], verdict: str) -> str:
+    def _build_details(
+        self,
+        dimensions: dict[str, float],
+        verdict: str,
+        notes: list[str] | None = None,
+    ) -> str:
         """Build a human-readable explanation of the comparison.
 
         Args:
             dimensions: Per-dimension similarity scores.
             verdict: The verdict string.
+            notes: Plain-language findings to list after the scores.
 
         Returns:
             A formatted explanation string.
@@ -280,6 +306,9 @@ class ModelComparatorService:
         lines = [f"Verdict: {verdict}", "Dimension scores:"]
         for key, score in sorted(dimensions.items()):
             lines.append(f"  {key}: {score:.2%}")
+        if notes:
+            lines.append("Findings:")
+            lines.extend(f"  {note}" for note in notes)
         return "\n".join(lines)
 
     def _inconclusive(
@@ -303,6 +332,88 @@ class ModelComparatorService:
             verdict="INCONCLUSIVE",
             details=reason,
         )
+
+
+def _input_token_profile(
+    baseline: list[BenchmarkResult],
+    suspect: list[BenchmarkResult],
+) -> tuple[float, str] | None:
+    """Compare the input tokens each endpoint reported for the same prompts.
+
+    The same model tokenizes the same prompt to the same count every time, so
+    the per-prompt differences tell three cases apart:
+
+    - all zero: same tokenizer, nothing added;
+    - one fixed offset: same tokenizer, but every request carries extra text
+      (typically a hidden system prompt);
+    - varying offsets: the text is tokenized differently, which means a
+      different model, or usage figures the suspect computes itself.
+
+    Returns:
+        (similarity score, finding), or None when too few prompts have input
+        token counts on both sides.
+    """
+    baseline_tokens = {
+        r.prompt_text: r.prompt_tokens
+        for r in baseline
+        if r.prompt_tokens is not None and not r.error_message
+    }
+    diffs = [
+        r.prompt_tokens - baseline_tokens[r.prompt_text]
+        for r in suspect
+        if r.prompt_tokens is not None
+        and not r.error_message
+        and r.prompt_text in baseline_tokens
+    ]
+    if len(diffs) < MIN_TOKEN_PAIRS:
+        return None
+
+    if max(diffs) - min(diffs) > TOKEN_OFFSET_TOLERANCE:
+        return (
+            0.0,
+            "Input token counts differ from the baseline by varying amounts "
+            f"({min(diffs):+d} to {max(diffs):+d}) for identical prompts: the suspect "
+            "tokenizes text differently from the baseline model, or reports its own usage.",
+        )
+    offset = round(statistics.median(diffs))
+    if offset == 0:
+        return 1.0, "Input token counts match the baseline for identical prompts."
+    return (
+        0.5,
+        f"Every prompt costs about {offset:+d} input tokens versus the baseline: same "
+        "tokenizer, but each request carries a fixed amount of extra text, such as a "
+        "hidden system prompt.",
+    )
+
+
+def _grades(results: list[BenchmarkResult]) -> dict[str, bool]:
+    """Map each graded probe that got an answer to whether it was correct."""
+    grades: dict[str, bool] = {}
+    for r in results:
+        if r.error_message or not r.response_text:
+            continue
+        correct = grade(r.prompt_text, r.response_text)
+        if correct is not None:
+            grades[r.prompt_text] = correct
+    return grades
+
+
+def _graded_agreement(
+    baseline: list[BenchmarkResult],
+    suspect: list[BenchmarkResult],
+) -> float | None:
+    """Share of graded probes where both runs were right, or both wrong.
+
+    Returns:
+        Agreement 0.0-1.0, or None when too few probes were graded on both sides.
+    """
+    baseline_grades = _grades(baseline)
+    suspect_grades = _grades(suspect)
+    shared = baseline_grades.keys() & suspect_grades.keys()
+    if len(shared) < MIN_GRADED_PAIRS:
+        return None
+    agreeing = sum(1 for prompt in shared if baseline_grades[prompt] == suspect_grades[prompt])
+    return agreeing / len(shared)
 
 
 def _error_rate(results: list[BenchmarkResult]) -> float:

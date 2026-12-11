@@ -50,6 +50,10 @@ class BenchmarkResult(Base):
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # ── What the API reported about itself ──
+    response_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    response_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
     # ── Timestamps ──
     created_at: Mapped[datetime] = mapped_column(
         DateTime,

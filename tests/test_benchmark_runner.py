@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.adapters.base import CompletionResponse
+from src.repositories.result_repo import ResultRepository
 from src.schemas.benchmark import BenchmarkRunCreate
 from src.services.benchmark_runner import BenchmarkRunnerService
 
@@ -105,3 +106,37 @@ async def test_run_benchmark_invalid_suite_fails(db_session):
     with patch("src.services.benchmark_runner.PROMPT_SUITES", {"identity": []}):
         result = await service.run_benchmark(request)
         assert result.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_run_benchmark_stores_api_reported_model(db_session):
+    """The model name and id the API reports are kept with each result."""
+    mock_response = CompletionResponse(
+        text="hi",
+        response_model="served-model",
+        response_id="msg_123",
+    )
+
+    with patch("src.services.benchmark_runner.create_adapter") as mock_factory:
+        mock_adapter = AsyncMock()
+        mock_adapter.complete.return_value = mock_response
+        mock_factory.return_value = mock_adapter
+
+        run = await BenchmarkRunnerService(db_session, max_concurrent=2).run_benchmark(
+            BenchmarkRunCreate(
+                name="Metadata",
+                prompt_suite="identity",
+                model_configs=[
+                    {
+                        "model_name": "requested-model",
+                        "provider": "generic",
+                        "api_key": "k",
+                        "api_base_url": "https://test.api.com/v1",
+                    },
+                ],
+            )
+        )
+
+    results = await ResultRepository(db_session).get_by_run_id(run.id)
+    assert {result.response_model for result in results} == {"served-model"}
+    assert {result.response_id for result in results} == {"msg_123"}

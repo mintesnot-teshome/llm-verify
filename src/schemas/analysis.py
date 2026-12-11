@@ -43,6 +43,18 @@ class RedFlag(BaseModel):
     evidence: str = Field(default="", description="Supporting data")
 
 
+class GradedSummary(BaseModel):
+    """How many probes with one correct answer the model got right."""
+
+    passed: int = 0
+    total: int = 0
+    basic_passed: int = Field(
+        default=0,
+        description="Correct answers among tasks any current premium model should solve",
+    )
+    basic_total: int = 0
+
+
 class ModelReport(BaseModel):
     """Analysis report for a single model."""
 
@@ -75,6 +87,18 @@ class ModelReport(BaseModel):
         default_factory=list,
         description="Response excerpts that mention a proxy, relay, or intermediary",
     )
+    response_models: list[str] = Field(
+        default_factory=list,
+        description="Model names the API reported in its own response metadata",
+    )
+    extra_input_tokens: int | None = Field(
+        default=None,
+        description=(
+            "Smallest input-token overhead beyond the prompt across all probes; "
+            "a large value means every request carried extra text"
+        ),
+    )
+    graded: GradedSummary = Field(default_factory=GradedSummary)
     fingerprint: dict[str, object] = Field(default_factory=dict)
 
 

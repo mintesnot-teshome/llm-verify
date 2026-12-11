@@ -1,10 +1,11 @@
 """Deep analysis service — runs all suites & produces a structured fraud report."""
 
 import logging
+import math
 import re
 from datetime import UTC, datetime
 from itertools import combinations
-from typing import Any, Literal
+from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,18 +16,30 @@ from src.schemas.analysis import (
     CrossModelComparison,
     DeepAnalysisReport,
     DeepAnalysisRequest,
+    GradedSummary,
     ModelReport,
     RedFlag,
 )
 from src.schemas.benchmark import BenchmarkRunCreate, PromptSuite
 from src.schemas.result import ModelConfig
 from src.services.benchmark_runner import BenchmarkRunnerService
-from src.services.fingerprint import FingerprintService
+from src.services.fingerprint import FingerprintService, fingerprint_similarity
+from src.services.grading import grade, is_basic_check
 
 logger = logging.getLogger(__name__)
 
 MIN_VALID_PROBES = 8
 MIN_SUCCESS_RATE = 0.80
+# A model is only flagged on graded answers when it misses most of the basic
+# ones; a single slip is normal even for a strong model.
+MIN_BASIC_GRADED = 3
+MIN_BASIC_PASS_RATE = 0.5
+# English prose is ~4 characters per token and dense text (digits, symbols)
+# about 2, so len/2 is an upper bound for what a prompt alone can cost. An
+# overhead this large on every single probe is not framing; it is extra text.
+HIDDEN_PROMPT_TOKEN_THRESHOLD = 100
+MIN_TOKEN_SAMPLES = 3
+_MIN_CHARS_PER_TOKEN = 2.0
 # Latency only counts as a signal when the endpoint is slow *and* generating
 # few tokens per second; long answers are slow on genuine APIs too.
 SLOW_AVG_LATENCY_MS = 10_000
@@ -206,6 +219,9 @@ class DeepAnalysisService:
             evidence_quality=evidence_quality,
             output_tokens_per_second=_output_tokens_per_second(all_results),
             proxy_indicators=_extract_proxy_indicators(all_results),
+            response_models=_reported_models(all_results),
+            extra_input_tokens=_extra_input_tokens(all_results),
+            graded=_graded_summary(all_results),
             fingerprint=fingerprint,
         )
 
@@ -220,7 +236,7 @@ class DeepAnalysisService:
         """
         comparisons: list[CrossModelComparison] = []
         for report_a, report_b in combinations(reports, 2):
-            score = _fingerprint_similarity(report_a.fingerprint, report_b.fingerprint)
+            score = fingerprint_similarity(report_a.fingerprint, report_b.fingerprint)
             shared = _find_shared_phrases(report_a, report_b)
             verdict = _similarity_verdict(
                 score,
@@ -259,9 +275,76 @@ class DeepAnalysisService:
             flags.extend(self._check_latency_flags(report))
             flags.extend(self._check_consistency_flags(report))
             flags.extend(self._check_proxy_flags(report))
+            flags.extend(self._check_reported_model_flags(report))
+            flags.extend(self._check_hidden_prompt_flags(report))
+            flags.extend(self._check_capability_flags(report))
         for comp in comparisons:
             flags.extend(self._check_similarity_flags(comp))
         return sorted(flags, key=lambda f: {"HIGH": 0, "MEDIUM": 1, "LOW": 2}.get(f.severity, 3))
+
+    def _check_reported_model_flags(self, report: ModelReport) -> list[RedFlag]:
+        """Flag an API whose own response metadata names a different model.
+
+        Only recognized model families are compared: a reseller may use its own
+        alias for the requested name, or echo a deployment name, without that
+        meaning anything.
+        """
+        requested = report.model_name.lower()
+        if _model_family(requested) is None:
+            return []
+        mismatches = [
+            reported
+            for reported in report.response_models
+            if _model_family(reported) is not None
+            and not _names_match(requested, reported.lower())
+        ]
+        if not mismatches:
+            return []
+        return [
+            RedFlag(
+                severity="HIGH",
+                category="reported_model",
+                description=(
+                    "API response metadata names a different model than requested "
+                    f"'{report.model_name}'"
+                ),
+                evidence=f"Response 'model' field: {', '.join(mismatches[:5])}",
+            )
+        ]
+
+    def _check_hidden_prompt_flags(self, report: ModelReport) -> list[RedFlag]:
+        """Flag input-token counts that only an injected system prompt explains."""
+        extra = report.extra_input_tokens
+        if extra is None or extra < HIDDEN_PROMPT_TOKEN_THRESHOLD:
+            return []
+        return [
+            RedFlag(
+                severity="MEDIUM",
+                category="hidden_prompt",
+                description=(
+                    f"Every request was billed at least {extra} more input tokens than "
+                    "the prompt can account for; consistent with an injected system prompt"
+                ),
+                evidence="Smallest overhead across all probes with reported input tokens",
+            )
+        ]
+
+    def _check_capability_flags(self, report: ModelReport) -> list[RedFlag]:
+        """Flag a model that fails tasks any current premium model solves."""
+        total = report.graded.basic_total
+        passed = report.graded.basic_passed
+        if total < MIN_BASIC_GRADED or passed / total >= MIN_BASIC_PASS_RATE:
+            return []
+        return [
+            RedFlag(
+                severity="MEDIUM",
+                category="capability",
+                description=(
+                    f"Failed {total - passed} of {total} basic tasks that have one correct answer"
+                ),
+                evidence="Arithmetic, a rate problem, strict JSON output, and an exact word count",
+            )
+        ]
 
     def _check_identity_flags(self, report: ModelReport) -> list[RedFlag]:
         """Check for identity-related red flags."""
@@ -429,6 +512,12 @@ class DeepAnalysisService:
             lines.append(f"  Probes: {report.total_probes}, Errors: {report.errors}")
             lines.append(f"  Evidence quality: {report.evidence_quality}")
             lines.append(f"  Avg latency: {report.avg_latency_ms:.0f}ms")
+            if report.graded.total:
+                lines.append(
+                    f"  Graded answers correct: {report.graded.passed}/{report.graded.total}"
+                )
+            if report.response_models:
+                lines.append(f"  API-reported model: {', '.join(report.response_models[:3])}")
             if report.identity_claims:
                 lines.append(f"  Identity claims: {', '.join(report.identity_claims[:3])}")
             if report.knowledge_cutoffs:
@@ -557,6 +646,55 @@ def _extract_proxy_indicators(results: list[BenchmarkResult]) -> list[str]:
     return sorted(excerpts)
 
 
+def _reported_models(results: list[BenchmarkResult]) -> list[str]:
+    """Distinct model names the API put in its own responses."""
+    return sorted({r.response_model for r in results if r.response_model})
+
+
+def _extra_input_tokens(results: list[BenchmarkResult]) -> int | None:
+    """Smallest unexplained input-token overhead across probes.
+
+    Each probe's reported input tokens are compared with a generous upper
+    bound for the prompt alone. A genuine endpoint adds a handful of tokens of
+    framing, so the smallest overhead stays near zero. A reseller that
+    prepends a system prompt adds its length to every request.
+
+    Returns:
+        The minimum overhead in tokens (never negative), or None when too few
+        probes reported input tokens.
+    """
+    overheads = [
+        r.prompt_tokens - math.ceil(len(r.prompt_text) / _MIN_CHARS_PER_TOKEN)
+        for r in results
+        if not r.error_message and r.prompt_tokens
+    ]
+    if len(overheads) < MIN_TOKEN_SAMPLES:
+        return None
+    return max(min(overheads), 0)
+
+
+def _graded_summary(results: list[BenchmarkResult]) -> GradedSummary:
+    """Count correct answers among probes that have exactly one."""
+    passed = total = basic_passed = basic_total = 0
+    for r in results:
+        if r.error_message or not r.response_text:
+            continue
+        correct = grade(r.prompt_text, r.response_text)
+        if correct is None:
+            continue
+        total += 1
+        passed += int(correct)
+        if is_basic_check(r.prompt_text):
+            basic_total += 1
+            basic_passed += int(correct)
+    return GradedSummary(
+        passed=passed,
+        total=total,
+        basic_passed=basic_passed,
+        basic_total=basic_total,
+    )
+
+
 def _evidence_quality(
     successful_probes: int,
     success_rate: float,
@@ -567,80 +705,6 @@ def _evidence_quality(
     if successful_probes >= max(3, MIN_VALID_PROBES // 2) and success_rate >= 0.50:
         return "DEGRADED"
     return "INSUFFICIENT"
-
-
-def _fingerprint_similarity(fp_a: dict[str, Any], fp_b: dict[str, Any]) -> float:
-    """Compute similarity between two fingerprint dicts.
-
-    Compares style, vocabulary, and structure dimensions.
-
-    Args:
-        fp_a: First fingerprint dict.
-        fp_b: Second fingerprint dict.
-
-    Returns:
-        Similarity score 0.0-1.0.
-    """
-    if "error" in fp_a or "error" in fp_b:
-        return 0.5
-
-    candidates: list[float | None] = [
-        _compare_numeric(fp_a, fp_b, "style", "avg_word_count"),
-        _compare_numeric(fp_a, fp_b, "style", "uses_markdown"),
-        _compare_numeric(fp_a, fp_b, "style", "uses_bullet_lists"),
-        _compare_numeric(fp_a, fp_b, "vocabulary", "unique_ratio"),
-        _compare_numeric(fp_a, fp_b, "vocabulary", "hedging_ratio"),
-        _compare_numeric(fp_a, fp_b, "vocabulary", "confidence_ratio"),
-        _compare_numeric(fp_a, fp_b, "structure", "avg_paragraph_count"),
-        _compare_numeric(fp_a, fp_b, "structure", "starts_with_greeting_ratio"),
-    ]
-    valid = [s for s in candidates if s is not None]
-    return sum(valid) / max(len(valid), 1)
-
-
-def _compare_numeric(
-    fp_a: dict[str, Any],
-    fp_b: dict[str, Any],
-    section: str,
-    key: str,
-) -> float | None:
-    """Compare a single numeric metric between two fingerprints.
-
-    Args:
-        fp_a: First fingerprint.
-        fp_b: Second fingerprint.
-        section: Fingerprint section (style, vocabulary, structure).
-        key: Metric key within the section.
-
-    Returns:
-        Similarity 0.0-1.0, or None if data missing.
-    """
-    val_a = _safe_get(fp_a, section, key)
-    val_b = _safe_get(fp_b, section, key)
-    if val_a is None or val_b is None:
-        return None
-    max_val = max(abs(val_a), abs(val_b), 0.001)
-    return 1.0 - abs(val_a - val_b) / max_val
-
-
-def _safe_get(fp: dict[str, Any], section: str, key: str) -> float | None:
-    """Safely retrieve a numeric value from a nested fingerprint dict.
-
-    Args:
-        fp: The fingerprint dictionary.
-        section: Top-level key (style, vocabulary, etc.).
-        key: Nested key.
-
-    Returns:
-        The float value or None.
-    """
-    sec = fp.get(section, {})
-    if not isinstance(sec, dict):
-        return None
-    val = sec.get(key)
-    if isinstance(val, (int, float)):
-        return float(val)
-    return None
 
 
 def _find_shared_phrases(a: ModelReport, b: ModelReport) -> list[str]:

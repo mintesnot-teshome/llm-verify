@@ -169,6 +169,9 @@ class BenchmarkRunnerService:
             prompt_tokens=response.prompt_tokens,
             completion_tokens=response.completion_tokens,
             total_tokens=response.total_tokens,
+            # Truncated to the column width; a hostile endpoint controls these.
+            response_model=response.response_model[:200] if response.response_model else None,
+            response_id=response.response_id[:200] if response.response_id else None,
         )
 
     def _build_response(self, run: BenchmarkRun, result_count: int) -> BenchmarkRunResponse:

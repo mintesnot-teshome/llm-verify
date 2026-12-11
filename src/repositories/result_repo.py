@@ -26,6 +26,8 @@ class ResultRepository:
         prompt_tokens: int | None = None,
         completion_tokens: int | None = None,
         total_tokens: int | None = None,
+        response_model: str | None = None,
+        response_id: str | None = None,
     ) -> BenchmarkResult:
         """Store a single benchmark result.
 
@@ -42,6 +44,8 @@ class ResultRepository:
             prompt_tokens: Number of prompt tokens used.
             completion_tokens: Number of completion tokens used.
             total_tokens: Total tokens used.
+            response_model: Model name the API reported in its response.
+            response_id: Response identifier the API returned.
 
         Returns:
             The created BenchmarkResult.
@@ -59,6 +63,8 @@ class ResultRepository:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
+            response_model=response_model,
+            response_id=response_id,
         )
         self._session.add(result)
         await self._session.flush()
