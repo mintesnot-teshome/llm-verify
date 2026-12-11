@@ -77,6 +77,10 @@ class ModelComparatorService:
             notes.append(token_note)
         overall = self._compute_overall(dimensions)
         verdict = self._determine_verdict(overall)
+        if verdict == "MATCH" and dimensions.get("input_tokens", 1.0) < 1.0:
+            # Everything else lines up, but the suspect's requests are not
+            # tokenized like the baseline's. That is not a clean match.
+            verdict = "INCONCLUSIVE"
 
         return ComparisonScore(
             baseline_run_id=request.baseline_run_id,

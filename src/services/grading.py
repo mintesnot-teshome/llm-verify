@@ -92,11 +92,10 @@ def _find_list(data: object) -> list[object] | None:
 
 
 def _is_book(book: object) -> bool:
-    return (
-        isinstance(book, dict)
-        and _BOOK_KEYS <= {str(key).lower() for key in book}
-        and isinstance(next(v for k, v in book.items() if str(k).lower() == "genres"), list)
-    )
+    if not isinstance(book, dict):
+        return False
+    fields = {str(key).lower(): value for key, value in book.items()}
+    return fields.keys() >= _BOOK_KEYS and isinstance(fields["genres"], list)
 
 
 def _grade_exactly_ten_words(text: str) -> bool:
