@@ -131,7 +131,9 @@ The same two operations exist on the API as `POST /api/v1/references/export` and
 | POST   | `/api/v1/analysis/deep/plan`       | Count the requests an analysis would send |
 | POST   | `/api/v1/analysis/deep/jobs`       | Start a deep analysis in the background   |
 | GET    | `/api/v1/analysis/deep/jobs`       | List running and saved analyses           |
-| GET    | `/api/v1/analysis/deep/jobs/{id}`  | Get one analysis and its report           |
+| GET    | `/api/v1/analysis/deep/jobs/{id}`  | Get one analysis: progress, then its report |
+| POST   | `/api/v1/analysis/deep/jobs/{id}/cancel` | Stop a running analysis            |
+| DELETE | `/api/v1/analysis/deep/jobs/{id}`  | Delete an analysis and its report         |
 | POST   | `/api/v1/references/export`      | Turn a trusted run into a reference file  |
 | POST   | `/api/v1/references/compare`     | Compare a suspect run against a reference |
 
@@ -321,8 +323,17 @@ curl -X POST http://localhost:8000/api/v1/analysis/deep/jobs \
   -H "Authorization: Bearer $API_ACCESS_KEY" -H "Content-Type: application/json" \
   -d '{"model_configs": [{"model_name": "Opus 4.6", "provider": "suspect"}]}'
 
-# Poll until status is "completed" (with the full report) or "failed" (with the reason)
+# Poll until status is "completed" (with the full report) or "failed" (with the reason).
+# While it runs, "progress" shows {"completed_requests": 12, "total_requests": 36}
 curl http://localhost:8000/api/v1/analysis/deep/jobs/<id> \
+  -H "Authorization: Bearer $API_ACCESS_KEY"
+
+# Stop a running analysis
+curl -X POST http://localhost:8000/api/v1/analysis/deep/jobs/<id>/cancel \
+  -H "Authorization: Bearer $API_ACCESS_KEY"
+
+# Delete a finished analysis and its saved report
+curl -X DELETE http://localhost:8000/api/v1/analysis/deep/jobs/<id> \
   -H "Authorization: Bearer $API_ACCESS_KEY"
 ```
 
@@ -330,6 +341,10 @@ curl http://localhost:8000/api/v1/analysis/deep/jobs/<id> \
   `report_id` to fetch it again. `GET /api/v1/analysis/deep/jobs` lists them, newest first.
 - The request itself is never stored, so API keys sent in `model_configs` are not written to the database.
 - At most 2 analyses run at once; a third gets `429` until one finishes.
+- Cancelling stops further requests and marks the job `cancelled`. Requests already sent are still
+  billed by the endpoint, their answers are discarded, and no report is saved.
+- Deleting removes the job and its report; a running job must be cancelled first (`409` otherwise).
+  The benchmark runs behind the report are kept.
 - Jobs run inside the server process. If the server stops, running jobs are marked `failed` at the
   next start and must be started again. Run a single server process.
 

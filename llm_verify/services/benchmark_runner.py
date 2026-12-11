@@ -1,7 +1,9 @@
 """Benchmark runner service — orchestrates running prompt suites against model adapters."""
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,11 +26,18 @@ _Probe = tuple[ModelConfig, dict[str, str], int, CompletionResponse]
 class BenchmarkRunnerService:
     """Orchestrates benchmark runs: loads prompts, calls adapters, stores results."""
 
-    def __init__(self, session: AsyncSession, max_concurrent: int = 5) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        max_concurrent: int = 5,
+        on_probe: Callable[[], None] | None = None,
+    ) -> None:
         self._session = session
         self._bench_repo = BenchmarkRepository(session)
         self._result_repo = ResultRepository(session)
         self._max_concurrent = max_concurrent
+        # Called after every answered or failed probe, to report progress.
+        self._on_probe = on_probe
 
     async def run_benchmark(self, request: BenchmarkRunCreate) -> BenchmarkRunResponse:
         """Execute a full benchmark run.
@@ -64,6 +73,13 @@ class BenchmarkRunnerService:
                 stream=request.stream,
             )
             await self._bench_repo.update_status(run.id, "completed", datetime.now(UTC))
+        except asyncio.CancelledError:
+            # The run was stopped on request. Record that before passing the
+            # cancellation on, so the run is not left marked as running.
+            with contextlib.suppress(Exception):
+                await self._bench_repo.update_status(run.id, "failed")
+                await self._session.commit()
+            raise
         except Exception:
             logger.exception("Benchmark run %s failed", run.id)
             await self._bench_repo.update_status(run.id, "failed")
@@ -145,6 +161,8 @@ class BenchmarkRunnerService:
         """
         async with semaphore:
             response = await self._safe_complete(adapter, prompt["text"], stream)
+            if self._on_probe is not None:
+                self._on_probe()
             return config, prompt, sample_index, response
 
     async def _safe_complete(
