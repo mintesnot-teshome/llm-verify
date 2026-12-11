@@ -28,6 +28,8 @@ class ResultRepository:
         total_tokens: int | None = None,
         response_model: str | None = None,
         response_id: str | None = None,
+        sample_index: int | None = None,
+        first_token_ms: float | None = None,
     ) -> BenchmarkResult:
         """Store a single benchmark result.
 
@@ -46,6 +48,8 @@ class ResultRepository:
             total_tokens: Total tokens used.
             response_model: Model name the API reported in its response.
             response_id: Response identifier the API returned.
+            sample_index: Which repeat of the prompt this is (0-based).
+            first_token_ms: Time to the first streamed text, in milliseconds.
 
         Returns:
             The created BenchmarkResult.
@@ -65,6 +69,8 @@ class ResultRepository:
             total_tokens=total_tokens,
             response_model=response_model,
             response_id=response_id,
+            sample_index=sample_index,
+            first_token_ms=first_token_ms,
         )
         self._session.add(result)
         await self._session.flush()

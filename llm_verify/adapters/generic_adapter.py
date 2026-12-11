@@ -16,8 +16,9 @@ class GenericAdapter(OpenAIAdapter):
         api_key: str = "",
         api_base_url: str = "",
         timeout: int = 30,
+        temperature: float | None = None,
     ) -> None:
         if not api_base_url:
             msg = "api_base_url is required for GenericAdapter"
             raise ValueError(msg)
-        super().__init__(model_name, api_key, api_base_url, timeout)
+        super().__init__(model_name, api_key, api_base_url, timeout, temperature)

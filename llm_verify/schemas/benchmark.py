@@ -23,6 +23,10 @@ class BenchmarkRunStatus(StrEnum):
     FAILED = "failed"
 
 
+# Each extra sample multiplies the cost of a run, so repeats are capped.
+MAX_SAMPLES = 5
+
+
 class BenchmarkRunCreate(BaseModel):
     """Request schema to start a new benchmark run."""
 
@@ -36,6 +40,19 @@ class BenchmarkRunCreate(BaseModel):
         ...,
         min_length=1,
         description="List of model endpoints to benchmark",
+    )
+    samples: int = Field(
+        default=1,
+        ge=1,
+        le=MAX_SAMPLES,
+        description="How many times each prompt is sent to each model",
+    )
+    stream: bool = Field(
+        default=False,
+        description=(
+            "Ask for streamed replies so the time to the first token is measured. "
+            "Endpoints that do not stream are probed normally instead."
+        ),
     )
 
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from llm_verify.prompts.capability import CAPABILITY_PROMPTS
-from llm_verify.schemas.analysis import ModelReport, RedFlag
+from llm_verify.schemas.analysis import ModelReport, RedFlag, SamplingSummary
 from llm_verify.services.deep_analysis import (
     DeepAnalysisService,
     _evidence_quality,
@@ -16,6 +16,7 @@ from llm_verify.services.deep_analysis import (
     _names_match,
     _output_tokens_per_second,
     _reported_models,
+    _sampling_summary,
     _similarity_verdict,
 )
 
@@ -367,3 +368,43 @@ def test_capability_flag_needs_most_basic_tasks_failed() -> None:
     assert [(flag.severity, flag.category) for flag in flags] == [("MEDIUM", "capability")]
     assert service._check_capability_flags(report(2, 4)) == []
     assert service._check_capability_flags(report(0, 2)) == []
+
+
+def test_single_samples_produce_no_sampling_summary() -> None:
+    results = [_probe(prompt_text="a"), _probe(prompt_text="b")]
+
+    summary = _sampling_summary(results)
+
+    assert summary.repeated_prompts == 0
+    assert summary.input_token_spread is None
+    assert summary.identical_answers is None
+
+
+def test_sampling_summary_measures_repeats_of_one_prompt() -> None:
+    arithmetic = _prompt_for("arithmetic")
+    results = [
+        _probe(prompt_text="a", response_text="same", prompt_tokens=20),
+        _probe(prompt_text="a", response_text="same", prompt_tokens=20),
+        _probe(prompt_text="b", response_text="one", prompt_tokens=30),
+        _probe(prompt_text="b", response_text="two", prompt_tokens=95),
+        _probe(prompt_text=arithmetic, response_text="340"),
+        _probe(prompt_text=arithmetic, response_text="I think it is 12"),
+        _probe(prompt_text="c", response_text="", error_message="HTTP 500"),
+        _probe(prompt_text="c", response_text="only one succeeded"),
+    ]
+
+    summary = _sampling_summary(results)
+
+    assert summary.repeated_prompts == 3
+    assert summary.input_token_spread == 65
+    assert summary.unstable_graded == 1
+    assert summary.identical_answers == round(1 / 3, 4)
+
+
+def test_varying_input_tokens_for_one_prompt_raise_routing_flag() -> None:
+    steady = _report(sampling=SamplingSummary(repeated_prompts=5, input_token_spread=1))
+    varying = _report(sampling=SamplingSummary(repeated_prompts=5, input_token_spread=65))
+
+    assert _service()._check_routing_flags(steady) == []
+    flags = _service()._check_routing_flags(varying)
+    assert [(flag.severity, flag.category) for flag in flags] == [("MEDIUM", "routing")]

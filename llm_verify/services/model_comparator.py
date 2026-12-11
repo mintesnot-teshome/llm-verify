@@ -10,6 +10,7 @@ from llm_verify.repositories.result_repo import ResultRepository
 from llm_verify.schemas.result import ComparisonRequest, ComparisonScore
 from llm_verify.services.fingerprint import FingerprintService, fingerprint_similarity
 from llm_verify.services.grading import grade
+from llm_verify.services.timing import speed_note
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,9 @@ class ModelComparatorService:
         if token_profile is not None:
             dimensions["input_tokens"], token_note = token_profile
             notes.append(token_note)
+        timing_note = speed_note(baseline, suspect)
+        if timing_note is not None:
+            notes.append(timing_note)
         overall = self._compute_overall(dimensions)
         verdict = self._determine_verdict(overall)
         if verdict == "MATCH" and dimensions.get("input_tokens", 1.0) < 1.0:

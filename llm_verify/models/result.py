@@ -54,6 +54,12 @@ class BenchmarkResult(Base):
     response_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
     response_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
+    # ── Sampling & streaming ──
+    # Which repeat of the prompt this is (0-based); older rows have none.
+    sample_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Time until the first text arrived; only measured for streamed probes.
+    first_token_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+
     # ── Timestamps ──
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
