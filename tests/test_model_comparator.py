@@ -7,6 +7,7 @@ import pytest
 from llm_verify.prompts.capability import CAPABILITY_PROMPTS
 from llm_verify.repositories.result_repo import ResultRepository
 from llm_verify.schemas.result import ComparisonRequest
+from llm_verify.services.fingerprint import fingerprint_similarity
 from llm_verify.services.model_comparator import (
     ModelComparatorService,
     _graded_agreement,
@@ -22,7 +23,7 @@ async def _create_results(
     latency_base: float = 200.0,
     response_length: int = 500,
     error_count: int = 0,
-    prompt_tokens: int = 50,
+    prompt_tokens: int | None = 50,
 ) -> None:
     """Helper to create mock benchmark results for testing."""
     for i in range(count):
@@ -255,3 +256,56 @@ async def test_hidden_prompt_offset_blocks_match(db_session):
     assert score.dimensions["input_tokens"] == 0.5
     assert score.verdict == "INCONCLUSIVE"
     assert "hidden system prompt" in score.details
+
+
+@pytest.mark.asyncio
+async def test_match_needs_input_token_evidence(db_session):
+    """Similar style, length and speed alone must not be reported as a MATCH."""
+    from llm_verify.repositories.benchmark_repo import BenchmarkRepository
+
+    bench_repo = BenchmarkRepository(db_session)
+    result_repo = ResultRepository(db_session)
+    run1 = await bench_repo.create("Baseline", "", "identity")
+    run2 = await bench_repo.create("Suspect", "", "identity")
+
+    await _create_results(result_repo, run1.id, "gpt-4o")
+    await _create_results(result_repo, run2.id, "suspect", prompt_tokens=None)
+
+    score = await ModelComparatorService(db_session).compare(
+        ComparisonRequest(baseline_run_id=run1.id, suspect_run_id=run2.id)
+    )
+
+    assert "input_tokens" not in score.dimensions
+    assert score.overall_similarity >= 0.90
+    assert score.verdict == "INCONCLUSIVE"
+    assert "cannot be confirmed" in score.details
+
+
+@pytest.mark.asyncio
+async def test_match_says_it_does_not_prove_the_tier(db_session):
+    """A MATCH is reported together with what it cannot show."""
+    from llm_verify.repositories.benchmark_repo import BenchmarkRepository
+
+    bench_repo = BenchmarkRepository(db_session)
+    result_repo = ResultRepository(db_session)
+    run1 = await bench_repo.create("Baseline", "", "identity")
+    run2 = await bench_repo.create("Suspect", "", "identity")
+
+    await _create_results(result_repo, run1.id, "claude-opus-4")
+    await _create_results(result_repo, run2.id, "suspect")
+
+    score = await ModelComparatorService(db_session).compare(
+        ComparisonRequest(baseline_run_id=run1.id, suspect_run_id=run2.id)
+    )
+
+    assert score.verdict == "MATCH"
+    assert "does not prove the tier" in score.details
+
+
+def test_traits_neither_model_shows_do_not_count_as_similarity():
+    """Two models that never use bullet lists are not alike because of it."""
+    shared_zeros = {"style": {"avg_word_count": 100, "uses_markdown": 0, "uses_bullet_lists": 0}}
+    other = {"style": {"avg_word_count": 50, "uses_markdown": 0, "uses_bullet_lists": 0}}
+
+    assert fingerprint_similarity(shared_zeros, other) == 0.5
+    assert fingerprint_similarity({"style": {}}, {"style": {}}) == 0.5

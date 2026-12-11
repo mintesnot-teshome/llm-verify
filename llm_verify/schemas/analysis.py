@@ -106,6 +106,10 @@ class ModelReport(BaseModel):
         default_factory=list,
         description="What the model claims to be from identity probes",
     )
+    vendor_claims: list[str] = Field(
+        default_factory=list,
+        description="Companies the model says made it, from identity probes",
+    )
     knowledge_cutoffs: list[str] = Field(
         default_factory=list,
         description="Knowledge cutoff dates mentioned",
@@ -163,9 +167,20 @@ class CrossModelComparison(BaseModel):
         default_factory=list,
         description="Notable identical phrases across models",
     )
+    identical_answers: int = Field(
+        default=0,
+        description="Prompts where both models gave the same long answer word for word",
+    )
+    compared_answers: int = Field(
+        default=0,
+        description="Prompts both models answered at length, without one correct answer",
+    )
     verdict: str = Field(
         default="",
-        description="SAME_MODEL, DIFFERENT_MODELS, or INCONCLUSIVE",
+        description=(
+            "SAME_MODEL (identical answers), SIMILAR_STYLE (not evidence on its own), "
+            "DIFFERENT_MODELS, or INCONCLUSIVE"
+        ),
     )
 
 

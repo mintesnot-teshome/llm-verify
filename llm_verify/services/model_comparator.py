@@ -25,6 +25,15 @@ MIN_GRADED_PAIRS = 3
 # fixed offset (same tokenizer, extra text) rather than different tokenizers.
 TOKEN_OFFSET_TOLERANCE = 2
 
+NO_TOKEN_EVIDENCE_NOTE = (
+    "Input token counts could not be compared (one side reported too few), so a match "
+    "cannot be confirmed from style, length and speed alone."
+)
+MATCH_LIMIT_NOTE = (
+    "A match means the same tokenizer and similar behaviour. Models of one family "
+    "(for example Opus and Sonnet) share a tokenizer, so this does not prove the tier."
+)
+
 
 @dataclass(frozen=True)
 class ComparisonOutcome:
@@ -112,10 +121,18 @@ class ModelComparatorService:
             notes.append(timing_note)
         overall = self._compute_overall(dimensions)
         verdict = self._determine_verdict(overall)
-        if verdict == "MATCH" and dimensions.get("input_tokens", 1.0) < 1.0:
-            # Everything else lines up, but the suspect's requests are not
-            # tokenized like the baseline's. That is not a clean match.
-            verdict = "INCONCLUSIVE"
+        if verdict == "MATCH":
+            if "input_tokens" not in dimensions:
+                # Style, length and speed alone cannot confirm a model: two
+                # capable models answer the same prompts in much the same way.
+                verdict = "INCONCLUSIVE"
+                notes.append(NO_TOKEN_EVIDENCE_NOTE)
+            elif dimensions["input_tokens"] < 1.0:
+                # Everything else lines up, but the suspect's requests are not
+                # tokenized like the baseline's. That is not a clean match.
+                verdict = "INCONCLUSIVE"
+            else:
+                notes.append(MATCH_LIMIT_NOTE)
 
         return ComparisonOutcome(
             overall_similarity=round(overall, 4),
