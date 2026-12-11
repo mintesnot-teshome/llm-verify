@@ -87,13 +87,22 @@ def _parse_anthropic_response(data: dict[str, Any], latency_ms: float) -> Comple
     """Parse an Anthropic Messages API response."""
     content_blocks = data.get("content", [])
     text = "".join(block.get("text", "") for block in content_blocks if block.get("type") == "text")
-    usage = data.get("usage", {})
+    usage = data.get("usage") or {}
+    input_tokens = usage.get("input_tokens")
+    output_tokens = usage.get("output_tokens")
+    # Anthropic reports no total; derive it so token-usage comparisons work
+    # instead of always scoring as "missing data".
+    total_tokens = (
+        input_tokens + output_tokens
+        if isinstance(input_tokens, int) and isinstance(output_tokens, int)
+        else None
+    )
 
     return CompletionResponse(
         text=text,
-        prompt_tokens=usage.get("input_tokens"),
-        completion_tokens=usage.get("output_tokens"),
-        total_tokens=None,  # Anthropic doesn't provide total directly
+        prompt_tokens=input_tokens,
+        completion_tokens=output_tokens,
+        total_tokens=total_tokens,
         latency_ms=latency_ms,
         raw_response=data,
     )
