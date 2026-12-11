@@ -23,6 +23,8 @@ AI API resellers are committing **model fraud**: they sell access to premium mod
 - 📊 **Multi-Dimensional Scoring** — Writing style, answer correctness, input-token counts, length, latency
 - ⚡ **Async & Fast** — Concurrent API calls with configurable rate limiting
 - 🔌 **Any OpenAI-Compatible API** — Works with any endpoint that speaks the OpenAI protocol
+- ⌨️ **One-Command Check** — `llm-verify check` prints a report without running the server
+- 📁 **Reference Files** — Record a trusted model once, check resellers against it later
 
 ## Quick Start
 
@@ -57,6 +59,60 @@ When comparing or fingerprinting a run containing multiple models, specify the
 corresponding model selector (`baseline_model_name`, `suspect_model_name`, or the
 `model_name` query parameter). The API rejects ambiguous aggregate fingerprints.
 
+## One-Command Check
+
+`llm-verify check` probes an endpoint and prints the fraud report without starting the server:
+
+```bash
+# The API key is read from an environment variable, never from the command line
+export RESELLER_KEY=...
+llm-verify check --base-url https://api.reseller.example/v1 \
+    --model claude-opus-4-20250514 --api-key-env RESELLER_KEY
+```
+
+Useful options: `--model` (repeat for several models on one endpoint), `--protocol anthropic`
+for endpoints that speak the Anthropic format, `--stream`, `--samples 3`, `--temperature 0`,
+`--suite identity`, `--json`, and `--output report.json`. Run `llm-verify check --help` for all of them.
+
+The host you pass to `--base-url` is trusted for that run, the same as listing it in `ALLOWED_API_HOSTS`.
+Without `--base-url`, the `SUSPECT_API_BASE_URL` and `SUSPECT_API_KEY` from `.env` are used.
+
+| Exit code | Meaning |
+| --------- | ------- |
+| 0 | No fraud signals (and the reference, if given, matched) |
+| 1 | Fraud signals found, or the reference did not match |
+| 2 | Inconclusive |
+| 3 | The check could not be run as asked |
+
+### Reference Files
+
+A reference file is a portable copy of a **trusted** model's answers to the probe prompts.
+Record one once from an endpoint you trust, then check any reseller against it without
+needing the official key again:
+
+```bash
+# 1. Record a reference from the official API (uses ANTHROPIC_API_KEY from .env)
+llm-verify check --provider anthropic --model claude-opus-4-20250514 \
+    --save-reference opus.json --source "official Anthropic API"
+
+# 2. Check a reseller against it
+llm-verify check --base-url https://api.reseller.example/v1 \
+    --model claude-opus-4-20250514 --api-key-env RESELLER_KEY --reference opus.json
+```
+
+A reference holds prompts, answers, token counts and timings. It holds no API key, base URL,
+run ID or response ID, and failed probes keep only a marker such as `HTTP 429`, so it can be shared.
+A run where too few probes succeeded is never saved as a reference.
+
+The comparison is the same one `/api/v1/results/compare` does. Record the reference with the
+same options (`--samples`, `--temperature`, `--suite`) you will use for the check, and record a
+new one after upgrading, because a reference made with a different prompt set is reported as
+`INCONCLUSIVE`. No reference files ship with this project: they would have to be recorded from
+official APIs, and the result is only as trustworthy as whoever recorded it.
+
+The same two operations exist on the API as `POST /api/v1/references/export` and
+`POST /api/v1/references/compare`.
+
 ## API Endpoints
 
 | Method | Endpoint                           | Description                               |
@@ -69,6 +125,8 @@ corresponding model selector (`baseline_model_name`, `suspect_model_name`, or th
 | POST   | `/api/v1/results/compare`          | Compare two runs (fraud detection)        |
 | GET    | `/api/v1/results/{id}/fingerprint` | Generate behavioral fingerprint           |
 | POST   | `/api/v1/analysis/deep`            | **Run deep analysis — full fraud report** |
+| POST   | `/api/v1/references/export`      | Turn a trusted run into a reference file  |
+| POST   | `/api/v1/references/compare`     | Compare a suspect run against a reference |
 
 ## How It Works
 

@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI
 from llm_verify.database import init_db
 from llm_verify.handlers.analysis import router as analysis_router
 from llm_verify.handlers.benchmarks import router as benchmarks_router
+from llm_verify.handlers.references import router as references_router
 from llm_verify.handlers.results import router as results_router
 from llm_verify.security import require_api_access
 
@@ -48,6 +49,7 @@ app = FastAPI(
 protected = [Depends(require_api_access)]
 app.include_router(analysis_router, prefix="/api/v1", dependencies=protected)
 app.include_router(benchmarks_router, prefix="/api/v1", dependencies=protected)
+app.include_router(references_router, prefix="/api/v1", dependencies=protected)
 app.include_router(results_router, prefix="/api/v1", dependencies=protected)
 
 
